@@ -1,0 +1,27 @@
+# Source SAST only: findings are reported; scanner and report failures remain red.
+name: Semgrep
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: '53 2 * * 2'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: semgrep-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  semgrep:
+    # Do not execute fork PR code on persistent organization runners.
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    uses: m0nklabs/github-action-runners/.github/workflows/semgrep-ci.yml@b7b0ea667055dd1430edc357e9dd65e34a2140ca
+    with:
+      config: p/default
+      fail-on: none
