@@ -528,7 +528,7 @@ export function createMediaComposer({
     if(dom.canvas.hidden||state.drag)return;
     e.preventDefault();
     const r=dom.canvas.getBoundingClientRect(),s=dom.stage.getBoundingClientRect();
-    const zoom=clamp(state.zoom*Math.exp(-e.deltaY*(e.deltaMode===1?.025:.0015)),1,6);
+    const zoom=clamp(state.zoom*Math.exp(-e.deltaY*(e.deltaMode === 1 ? .025 : .0015)),1,6);
     Object.assign(state,zoomAt(state.zoom,zoom,{x:e.clientX,y:e.clientY},r,s,0));
     state.zoom=zoom;fitPreview();positionCaptionUI();
   },{passive:false});
