@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.3 - 2027-01-01
+
+### Sequence
+
+- Every newly generated or refined chunk now states its local duration in the narrative: `Duration: 8 seconds.` immediately after `[Shot 1]` in Official prompts, at the start of the description in Compact (or immediately after an opening `[Shot 1]`). Existing prompts are not rewritten. Empty Sequence Instructions are accepted again, untouched default instructions migrate to the duration requirement, and custom instructions cannot remove it.
+- Added structured per-chunk Scene directives: static camera, single continuous shot, no spoken dialogue, no non-diegetic music, no on-screen text, end on held pose, and a start anchor that opens on the end state of an earlier scene. Directives are stored as structured data, compiled into the planner and writer requests, and refused when they contradict the chunk direction. Deleting an anchored scene clears that directive with a notice.
+- Added a configurable chunk duration range (1–15 seconds by default). Changing the range clamps existing chunks; the new-chunk slider and chunk steppers follow the range.
+- Save work and History now work in Sequence. Saved work stores the whole sequence with its media assignments and new fields; each completed sequence run adds one Recent entry with all prompts; opening an entry restores the sequence in a new tab. Text drafts keep the new fields.
+
 ## 0.5.2 - 2026-12-24
 
 ### Sequence
