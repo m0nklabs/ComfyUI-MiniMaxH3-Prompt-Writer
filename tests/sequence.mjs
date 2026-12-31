@@ -783,8 +783,8 @@ test("deleting a scene clears start anchors that point at it and reports them",(
 
 test("directive conflicts follow the shared phrase sets and ignore negated requests",()=>{
   for(const sentence of [
-    "camera move","camera moves","camera movement","camera motion","camera pan","camera tilt","camera zoom","camera dolly","camera track","camera orbit","camera crane","camera push","camera pull",
-    "Pan left slowly","pans","panning","zoom in","zooms","zooming","tilt up","tilts","tilting","dolly back","orbit","orbits","orbiting","handheld shot","whip pan","push-in on her","pull-out slowly","tracking shot","crane shot",
+    "camera move","camera moves","camera movement","camera motion","camera pan","camera pans","camera panning","camera tilt","camera tilts","camera tilting","camera zoom","camera zooms","camera zooming","camera dolly","camera track","camera tracks","camera tracking","camera orbit","camera orbits","camera orbiting","camera crane","camera cranes","camera push","camera pushes","camera pushing","camera pull","camera pulls","camera pulling",
+    "Pan left slowly","pans","panning","zoom in","zooms","zooming","tilt up","tilts","tilting","dolly back","orbit","orbits","orbiting","handheld shot","whip pan","whip pans","push-in on her","pull-out slowly","tracking shot","crane shot",
   ]) assert.ok(directiveConflict("camera",sentence),sentence);
   for(const sentence of ["Static camera","no panning","not panning","do not zoom in","never use a camera move","without a dolly","avoid handheld","don't tilt","no slow zoom","no camera movement"]) assert.equal(directiveConflict("camera",sentence),null,sentence);
   assert.ok(directiveConflict("camera","no wait then quickly pan"));

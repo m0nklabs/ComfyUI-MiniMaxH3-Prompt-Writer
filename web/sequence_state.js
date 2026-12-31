@@ -142,8 +142,14 @@ const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const phrasePattern = phrases => phrases.slice().sort((a, b) => b.length - a.length).map(phrase => phrase.split(/\s+/).map(escapeRegExp).join("\\s+")).join("|");
 const CUT_TRANSITION_PATTERN = new RegExp(`\\b(?:${phrasePattern(["cut", "cuts", "cutting", "hard cut", "jump cut", "match cut", "cut to", "scene change", "scene transition", "dissolve", "wipe", "crossfade"])})\\b`, "gi");
 const CAMERA_MOTION_PATTERN = new RegExp(`\\b(?:${phrasePattern([
-  "camera move", "camera moves", "camera movement", "camera motion", "camera pan", "camera tilt", "camera zoom", "camera dolly", "camera track", "camera orbit", "camera crane", "camera push", "camera pull",
-  "pan", "pans", "panning", "zoom", "zooms", "zooming", "dolly", "tracking shot", "crane shot", "orbit", "orbits", "orbiting", "tilt", "tilts", "tilting", "handheld", "whip pan", "push-in", "pull-out",
+  "camera move", "camera moves", "camera movement", "camera motion",
+  "camera pan", "camera pans", "camera panning", "camera tilt", "camera tilts", "camera tilting",
+  "camera zoom", "camera zooms", "camera zooming", "camera dolly",
+  "camera track", "camera tracks", "camera tracking", "camera orbit", "camera orbits", "camera orbiting",
+  "camera crane", "camera cranes", "camera push", "camera pushes", "camera pushing",
+  "camera pull", "camera pulls", "camera pulling",
+  "pan", "pans", "panning", "zoom", "zooms", "zooming", "dolly", "tracking shot", "crane shot",
+  "orbit", "orbits", "orbiting", "tilt", "tilts", "tilting", "handheld", "whip pan", "whip pans", "push-in", "pull-out",
 ])})\\b`, "gi");
 const NEGATION_WORDS = new Set(["no", "not", "never", "without", "don't", "avoid"]);
 function negatedBefore(text, index) {
