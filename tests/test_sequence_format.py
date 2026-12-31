@@ -32,7 +32,7 @@ class SequenceFormatTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state["instructions"], "Write only the current chunk. Preserve continuity.")
 
     def test_compact_prose_is_not_subject_to_official_sections(self):
-        prose = 'A woman from <Picture 2> stands at the window shown in <Picture 1>. At 05:00 she turns. She says <d>[English] Hello.</d>' + SOUND
+        prose = 'Duration: 10 seconds. A woman from <Picture 2> stands at the window shown in <Picture 1>. At 05:00 she turns. She says <d>[English] Hello.</d>' + SOUND
         result = plain_chunk_prompt("```text\n" + prose + "\n```", "Reference", 10, ASSETS, "compact")
         self.assertIn("At 00:05.000", result)
         self.assertNotIn("subject_definitions:", result)
@@ -46,7 +46,7 @@ class SequenceFormatTests(unittest.IsolatedAsyncioTestCase):
         async def worker(function, *args, **kwargs):
             result, cancel = await original(function, *args, **kwargs)
             if len(args) > 1 and args[1].get("sequence_stage") != "plan":
-                result["prompt"] = f"She continues walking toward the window, interval {len(calls)}." + SOUND
+                result["prompt"] = f"Duration: 10 seconds. She continues walking toward the window, interval {len(calls)}." + SOUND
             return result, cancel
         services._run_thread_worker = worker
         state = draft(); state["outputFormat"] = "compact"; events = []
@@ -60,13 +60,14 @@ class SequenceFormatTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(e.get("attention") for e in events))
 
     async def test_compact_format_correction_runs_at_most_once(self):
-        for repaired in ["She sits quietly." + SOUND, "integrated_multimodal_description: She sits quietly." + SOUND]:
+        broken = "Duration: 10 seconds.\nintegrated_multimodal_description: She sits quietly." + SOUND
+        for repaired in ["Duration: 10 seconds. She sits quietly." + SOUND, broken]:
             helper = fixtures.SequenceBatchTests(); services, calls, unloads, _ = helper.services()
             original = services._run_thread_worker
             async def worker(function, *args, **kwargs):
                 result, cancel = await original(function, *args, **kwargs)
                 if len(args) > 1:
-                    result["prompt"] = repaired if args[1].get("sequence_stage") == "repair" else "integrated_multimodal_description: She sits quietly." + SOUND
+                    result["prompt"] = repaired if args[1].get("sequence_stage") == "repair" else broken
                 return result, cancel
             services._run_thread_worker = worker
             state = draft(1); state["outputFormat"] = "compact"; events = []
@@ -76,22 +77,22 @@ class SequenceFormatTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(helper.plan_calls, [])
             self.assertEqual(unloads, ["batch"])
             result = next(e for e in events if e["type"] == "chunk")
-            self.assertEqual(bool(result.get("attention")), repaired.startswith("integrated"))
+            self.assertEqual(bool(result.get("attention")), "\nintegrated_multimodal_description:" in repaired)
             self.assertEqual(result["prompt"], repaired)
 
     def test_compact_repair_cannot_rewrite_descriptive_content(self):
         state = draft(1); state["outputFormat"] = "compact"
         item = assemble_chunk(state, 0, body(state), {})
-        raw = "integrated_multimodal_description: She sits." + SOUND
+        raw = "Duration: 10 seconds.\nintegrated_multimodal_description: She sits quietly." + SOUND
         with self.assertRaises(ModelError) as error: plain_chunk_prompt(raw, "T2VA", 10, [], "compact")
         repair = assemble_repair(item, raw, error.exception)
         self.assertEqual(repair["input"]["output_format"], "compact")
         self.assertIn("Return the full Compact prompt", repair["messages"][-1]["content"])
-        preserve_content(raw, "She sits." + SOUND, "T2VA", "compact")
-        with self.assertRaises(ModelError): preserve_content(raw, "She runs." + SOUND, "T2VA", "compact")
+        preserve_content(raw, "Duration: 10 seconds. She sits quietly." + SOUND, "T2VA", "compact")
+        with self.assertRaises(ModelError): preserve_content(raw, "Duration: 10 seconds. She runs quietly." + SOUND, "T2VA", "compact")
 
     def test_compact_requires_sound_fields_and_does_not_infer_missing_sound_content(self):
-        valid = "She walks across the room." + SOUND
+        valid = "Duration: 10 seconds. She walks across the room." + SOUND
         self.assertEqual(plain_chunk_prompt(valid, "T2VA", 10, [], "compact"), valid)
         music = valid.replace("N/A", "Gentle piano music requested for this scene.")
         self.assertEqual(plain_chunk_prompt(music, "T2VA", 10, [], "compact"), music)

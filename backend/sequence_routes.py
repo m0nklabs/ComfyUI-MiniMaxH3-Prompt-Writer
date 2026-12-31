@@ -117,12 +117,13 @@ async def run_sequence(body, services, emit):
             original_prompt = raw
             repaired = False
             failure = None
+            directives = state["chunks"][index].get("directives", []) or []
             for attempt in range(2):
                 await emit({"type": "phase", "phase": "checking", **current_chunk})
                 try:
-                    prompt = plain_chunk_prompt(raw, item["input"]["mode"], item["input"]["duration_seconds"], item["input"]["media_manifest"]["assets"], item["input"].get("output_format", "official"))
+                    prompt = plain_chunk_prompt(raw, item["input"]["mode"], item["input"]["duration_seconds"], item["input"]["media_manifest"]["assets"], item["input"].get("output_format", "official"), directives=directives)
                     if repaired:
-                        preserve_content(normalize_local_timestamps(original_prompt, item["input"]["duration_seconds"]), prompt, item["input"]["mode"], item["input"].get("output_format", "official"))
+                        preserve_content(normalize_local_timestamps(original_prompt, item["input"]["duration_seconds"]), prompt, item["input"]["mode"], item["input"].get("output_format", "official"), duration=item["input"]["duration_seconds"])
                     failure = None
                     break
                 except ModelError as error:
