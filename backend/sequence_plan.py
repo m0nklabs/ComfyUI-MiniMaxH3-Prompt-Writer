@@ -6,6 +6,7 @@ import re
 
 from .models.contract import ModelError
 from .sequence_continuity import automatic_sequence, repeated_neighbor, same_media
+from .sequence_directives import PLANNER_DIRECTIVE_PARAGRAPH, compile_directives
 
 
 PLAN_INSTRUCTIONS = """Allocate the user's requested development over the supplied video intervals. Return only the JSON below. This temporary temporal plan allocates content; it does not establish a second version of the scene.
@@ -27,6 +28,9 @@ def assemble_plan(state, body, targets, rows):
     for i, row in enumerate(rows):
         item = {"interval": i + 1, "global_seconds": [row["start"], row["end"]],
                 "direction": row["instruction"], "generate": i in targets}
+        directive_lines = compile_directives(rows, i)
+        if directive_lines:
+            item["directives"] = directive_lines
         if i not in targets and row["prompt"].strip():
             item["KEEP existing prompt"] = row["prompt"]
         if body["action"] == "refine" and i in targets:
@@ -46,7 +50,9 @@ def assemble_plan(state, body, targets, rows):
         continuity = ("Check every KEEP before allocating actions or dialogue. An event already in a later KEEP must wait until then. "
                       "Connect the actual states on either side of the gap, even if that means sustaining a quiet interval. ")
     schema = {"progression": "development or sustained activity", "ending": "state at the boundary"}
-    instructions = PLAN_INSTRUCTIONS + (PROGRESSION if adjacent or replacing else "") + PLAN_CONSTRAINTS
+    has_directives = any(row.get("directives") for row in rows)
+    instructions = (PLAN_INSTRUCTIONS + (PROGRESSION if adjacent or replacing else "") + PLAN_CONSTRAINTS
+                    + (PLANNER_DIRECTIVE_PARAGRAPH if has_directives else ""))
     if adjacent:
         continuity += ("If an interval simply continues the same activity or sustained state as its predecessor with no new action, "
                        "start its progression string with [continue]. Use no prefix for new actions, turns, dialogue, transitions or explicit changes. ")

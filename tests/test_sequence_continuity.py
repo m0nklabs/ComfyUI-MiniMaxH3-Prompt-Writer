@@ -13,7 +13,7 @@ from tests import test_sequence as fixtures
 
 
 SOUND = "overall_soundscape: Quiet footsteps on gravel.\n\nnon_diegetic_music: N/A"
-PROMPT = ("integrated_multimodal_description: [Shot 1] A young man wearing a dark green coat walks "
+PROMPT = ("integrated_multimodal_description: [Shot 1] Duration: 10 seconds. A young man wearing a dark green coat walks "
           "along a narrow winding path through the thick mist. The camera follows at a steady distance.\n\n" + SOUND)
 NOTE = "Green coat, walking into fog, camera following from behind."
 TAG = f"<continuity>{NOTE}</continuity>"
@@ -135,7 +135,7 @@ REFERENCE = (
     "subject_definitions:\n<Subject 1> in a green coat from <Picture 1>.\n\n"
     "summary:\n[reference generation] Walks along a path.\n\n"
     "retention_analysis:\n<Subject 1> (appears in [Shot 1]) keeps the coat.\n\n"
-    "detailed_description:\nA cold foggy morning.\n[Shot 1] <Subject 1> walks down a narrow path "
+    "detailed_description:\nA cold foggy morning.\n[Shot 1] Duration: 10 seconds. <Subject 1> walks down a narrow path "
     "through thick, low fog as the camera follows at a steady distance from behind.\n\n" + SOUND
 )
 
@@ -190,7 +190,7 @@ class MediaContinuityTests(unittest.TestCase):
 
     def test_compare_action_not_reference_boilerplate(self):
         self.assertTrue(repeated_neighbor(REFERENCE, REFERENCE.replace("Walks along", "Continues down")))
-        self.assertFalse(repeated_neighbor(REFERENCE, REFERENCE.split("[Shot 1] <")[0] + "[Shot 1] Stops.\n" + SOUND))
+        self.assertFalse(repeated_neighbor(REFERENCE, REFERENCE.split("[Shot 1] Duration: 10 seconds. <")[0] + "[Shot 1] Stops.\n" + SOUND))
         note = "<Subject 1> is still walking through the mist in a green coat."
         self.assertEqual(split_continuity(REFERENCE + "\n" + TAG.replace(NOTE, note)), (REFERENCE, note))
         context = boundary(REFERENCE, note)

@@ -15,8 +15,37 @@ from .sequence_continuity import (NOTE_REQUEST, automatic_sequence, boundary, co
 from .models.contract import ModelError
 from .prompt_audit import REFERENCE_SECTIONS
 from .sequence_repair import media_contract, normalize_image_task_prefix
-from .sequence_output import validate_output, without_literals, LITERAL, STAMP
+from .sequence_output import validate_output, without_literals, duration_sentence, LITERAL, STAMP
 from .sequence_format import COMPACT_CONTRACT, validate_compact
+from .sequence_directives import (compile_directives, conflict_message, directive_error,
+                                  directive_types, instruction_conflicts, validate_chunk_directives)
+
+START_ANCHOR_EXCERPT_MAX = 1200
+
+
+def start_anchor_excerpt(prompt, limit=START_ANCHOR_EXCERPT_MAX):
+    """Bounded accepted-prompt excerpt preferring the narrative ending for a start anchor."""
+    text = prompt.strip()
+    if len(text) <= limit:
+        return text
+    official = re.search(r"(?ms)^\s*(?:integrated_multimodal_description|detailed_description)\s*:[ \t]*"
+                         r"(.*?)^\s*overall_soundscape\s*:", text)
+    narrative = official[1].strip() if official else None
+    if narrative is None:
+        sound = re.search(r"(?mi)^[ \t]*overall_soundscape[ \t]*:", text)
+        if sound:
+            narrative = text[:sound.start()].strip()
+    source = narrative or text
+    if len(source) <= limit:
+        return source
+    return "…" + source[-(limit - 1):].lstrip()
+
+
+def start_anchor_note(notes, target_index):
+    record = (notes or {}).get(target_index)
+    if not isinstance(record, str) or not record.strip():
+        return ""
+    return record.split("\noverall_soundscape:", 1)[0].strip()
 
 
 def validate_sequence(body: dict) -> dict:
@@ -27,24 +56,44 @@ def validate_sequence(body: dict) -> dict:
         invalid("Expected a version 1 Sequence draft.")
     if state.get("outputFormat", "official") not in {"official", "compact"}:
         invalid("Choose Official or Compact output.")
-    for name in ("brief", "instructions"):
-        if not isinstance(state.get(name), str) or not state[name].strip():
-            invalid(f"Sequence {name} is required.")
-    if len(state["instructions"]) > 32000:
+    if not isinstance(state.get("brief"), str) or not state["brief"].strip():
+        invalid("Sequence brief is required.")
+    instructions = state.get("instructions", "")
+    if not isinstance(instructions, str):
+        invalid("Sequence instructions must be text.")
+    state["instructions"] = instructions
+    if len(instructions) > 32000:
         invalid("Sequence Instructions are too long.")
     if state.get("aspectRatio") not in ASPECT_RATIOS:
         invalid("Select a supported aspect ratio.")
+    low, high = 1, 15
+    if "durationRange" in state and state["durationRange"] is not None:
+        duration_range = state["durationRange"]
+        if not isinstance(duration_range, dict) or set(duration_range) != {"min", "max"}:
+            invalid('Duration range must be an object with only "min" and "max".')
+        low, high = duration_range["min"], duration_range["max"]
+        if any(isinstance(v, bool) or not isinstance(v, int) for v in (low, high)):
+            invalid("Duration range limits must be whole seconds.")
+        if not 1 <= low <= high <= 15:
+            invalid("Duration range must satisfy 1 ≤ min ≤ max ≤ 15 seconds.")
+    if state.get("defaultDuration") is not None:
+        default_duration = state["defaultDuration"]
+        if isinstance(default_duration, bool) or not isinstance(default_duration, int):
+            invalid("Default duration must be a whole number of seconds.")
+        if not low <= default_duration <= high:
+            invalid(f"Default duration must be between {low} and {high} seconds.")
     chunks = state.get("chunks")
     if not isinstance(chunks, list) or not chunks:
         invalid("Keep at least one chunk.")
     ids = set()
-    for c in chunks:
+    for index, c in enumerate(chunks):
         if not isinstance(c, dict) or not isinstance(c.get("id"), str) or not c["id"] or c["id"] in ids:
             invalid("Chunks need unique identities.")
+        earlier = set(ids)
         ids.add(c["id"])
         d = c.get("duration")
-        if isinstance(d, bool) or not isinstance(d, int) or not 1 <= d <= 15:
-            invalid("Chunk duration must be between 1 and 15 seconds.")
+        if isinstance(d, bool) or not isinstance(d, int) or not low <= d <= high:
+            invalid(f"Chunk duration must be between {low} and {high} seconds.")
         if any(not isinstance(c.get(k), str) for k in ("instruction", "prompt")):
             invalid("Chunk instructions and prompts must be text.")
         if "attention" in c and (not isinstance(c["attention"], str) or len(c["attention"]) > 8000):
@@ -52,6 +101,12 @@ def validate_sequence(body: dict) -> dict:
         for key in ("additions", "exclusions"):
             if not isinstance(c.get(key), list) or any(not isinstance(x, str) for x in c[key]):
                 invalid("Reference assignments must be asset identities.")
+        problem = validate_chunk_directives(c, index, earlier)
+        if problem:
+            invalid(directive_error(index, problem))
+        conflicts = instruction_conflicts(c["instruction"], directive_types(c.get("directives", [])))
+        if conflicts:
+            invalid(conflict_message(index, conflicts))
     if not isinstance(state.get("references"), list) or any(not isinstance(x, str) for x in state["references"]):
         invalid("References must be asset identities.")
     if any(state.get(k) is not None and not isinstance(state[k], str) for k in ("first", "last")):
@@ -150,12 +205,12 @@ def normalize_local_timestamps(prompt, duration):
     return "".join(parts)
 
 
-def plain_chunk_prompt(text, mode, duration, assets=None, output_format="official"):
+def plain_chunk_prompt(text, mode, duration, assets=None, output_format="official", directives=None):
     """Lossless cleanup followed by objective H3 validation, never semantic repair."""
     fence = re.fullmatch(r"\s*```(?:text)?[ \t]*\r?\n([\s\S]*?)\r?\n```\s*", text)
     prompt = fence[1] if fence else text
     if output_format == "compact":
-        return validate_compact(normalize_local_timestamps(prompt, duration), duration, assets)
+        return validate_compact(normalize_local_timestamps(prompt, duration), duration, assets, directives)
     fields = REFERENCE_SECTIONS if mode == "Reference" else (
         "integrated_multimodal_description", "overall_soundscape", "non_diegetic_music")
     matches = list(re.finditer(r"(?m)^\s*(" + "|".join(fields) + r")\s*:[ \t]*", without_literals(prompt)))
@@ -172,7 +227,7 @@ def plain_chunk_prompt(text, mode, duration, assets=None, output_format="officia
         if not prompt[match.end():end].strip():
             invalid()
     prompt = normalize_image_task_prefix(prompt, mode, assets)
-    return validate_output(normalize_local_timestamps(prompt, duration), mode, duration, assets)
+    return validate_output(normalize_local_timestamps(prompt, duration), mode, duration, assets, directives)
 
 
 def assemble_chunk(state, index, body, media, action_plan=None, notes=None):
@@ -260,6 +315,28 @@ def assemble_chunk(state, index, body, media, action_plan=None, notes=None):
                     f"Its media labels and times belong to its own request.\n<following_clip>\n{opening}\n</following_clip>")
     if body["action"] == "refine":
         context += f"\n\nCURRENT PROMPT\n{c['prompt']}\n\nREFINE INSTRUCTION\n{body['instruction']}"
+    directives = c.get("directives", []) or []
+    directive_lines = compile_directives(rows, index)
+    for item in directives:
+        if not isinstance(item, dict) or item.get("type") != "start_anchor":
+            continue
+        target_index = next((i for i, row in enumerate(rows) if row.get("id") == item.get("target")), None)
+        if target_index is None or target_index == index - 1:
+            continue  # Adjacent anchors keep the existing predecessor context.
+        scene = target_index + 1
+        accepted = rows[target_index]["prompt"].strip()
+        note = start_anchor_note(notes, target_index)
+        block = f"START ANCHOR CONTEXT — scene {scene}'s accepted end state\n"
+        if accepted:
+            block += (f"Excerpt from scene {scene}'s accepted prompt (ending preferred):\n"
+                      f"<scene_{scene}_accepted>\n{start_anchor_excerpt(accepted)}\n</scene_{scene}_accepted>")
+        else:
+            block += (f"No accepted prompt exists for scene {scene} yet. Do not invent its final state; open on the end "
+                      f"state implied by the brief, scene {scene}'s Chunk Direction and the temporal plan, and keep the "
+                      "start anchor directive.")
+        if note:
+            block += f"\nScene {scene} final-state note: {note}"
+        context += "\n\n" + block
     text = context + "\n\n" + text
     text += (f"\nWRITE THIS TARGET ONLY: {c['duration']} seconds, local 0–{c['duration']}s, "
              f"{position} interval of the sequence; {len(rows)-index-1} clips remain afterward. "
@@ -272,7 +349,20 @@ def assemble_chunk(state, index, body, media, action_plan=None, notes=None):
                 + ("Include standalone Picture definitions for supplied first/last keyframes; other images define Subjects. " if mode == "Reference" else
                    "Use the three Base fields only. " if text_only else
                    "Use the three Base fields and the selected profile's exact alignment instruction. ")))
-    text = f"SEQUENCE INSTRUCTIONS FOR THIS REQUEST\n{state['instructions']}\n\n" + text
+    sentence = duration_sentence(c["duration"])
+    if compact:
+        text += (f'Required duration statement: begin the natural-language description with exactly "{sentence}" '
+                 f"(or put it immediately after [Shot 1] when the description begins with [Shot 1]). "
+                 "This sentence is mandatory for this chunk even if the Sequence Instructions omit or contradict it.")
+    else:
+        text += (f'Required duration statement: in the narrative, put exactly "{sentence}" immediately after [Shot 1] '
+                 f"(for example: [Shot 1] {sentence} ...). This sentence is mandatory for this chunk even if the "
+                 "Sequence Instructions omit or contradict it.")
+    if directive_lines:
+        text += ("\n\nCURRENT CHUNK DIRECTIVES — mandatory constraints for this target; they override any conflicting "
+                 "generic guidance:\n" + "\n".join("- " + line for line in directive_lines))
+    if state["instructions"].strip():
+        text = f"SEQUENCE INSTRUCTIONS FOR THIS REQUEST\n{state['instructions']}\n\n" + text
     optional = None
     if action_plan is not None:
         text += interval_context(action_plan, index, distinguish=replacing or request_note or step.get("sustained"))
@@ -320,5 +410,7 @@ def assemble_chunk(state, index, body, media, action_plan=None, notes=None):
             "optional_reminder": optional,
             "input": {"mode": mode, "output_format": state.get("outputFormat", "official"), "duration_seconds": c["duration"], "aspect_ratio": state["aspectRatio"], "creative_brief": state["brief"],
                       "media_manifest": {"session_id": body["session_id"], "mode": mode, "assets": assets, "valid": True}},
-            "media_inputs": inputs, "supporting_guides": [], "system_prompt": {"custom": True, "content": state["instructions"]},
+            "media_inputs": inputs, "supporting_guides": [],
+            "system_prompt": ({"custom": True, "content": state["instructions"]} if state["instructions"].strip()
+                              else {"custom": False, "content": ""}),
             "messages": ([{"role": "system", "content": COMPACT_CONTRACT}] if compact else _guide_messages(mode, "")) + [{"role": "user", "content": text}]}

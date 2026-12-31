@@ -4,11 +4,13 @@ from __future__ import annotations
 import re
 
 from .models.contract import ModelError
+from .sequence_directives import enabled as directive_enabled
 
 
 LITERAL = re.compile(r'''<d>[\s\S]*?</d>|"(?:\\.|[^"\\])*"|“[^”]*”|‘[^’]*’|(?<!\w)'[^'\r\n]*'(?!\w)''')
 LABEL = re.compile(r"<(Subject|Picture|Video|Audio) (\d+)>")
 STAMP = re.compile(r"(?<![\d:])(\d{2}):(\d{2})\.(\d{3})(?![\d:])")
+DURATION_TEXT = re.compile(r"Duration: \d+ seconds?\.")
 
 
 def invalid(detail, repairable=False):
@@ -20,7 +22,81 @@ def without_literals(text):
     return LITERAL.sub(lambda m: re.sub(r"[^\r\n]", " ", m[0]), text)
 
 
-def validate_output(prompt, mode, duration, assets=None):
+def duration_sentence(duration):
+    """Canonical local duration statement: ``Duration: N seconds.`` (sing. for 1)."""
+    number = f"{duration:g}"
+    return f"Duration: {number} second." if float(duration) == 1 else f"Duration: {number} seconds."
+
+
+def _duration_problem(region, duration, where):
+    expected = duration_sentence(duration)
+    region = region.lstrip()
+    if region.startswith(expected) and (len(region) == len(expected) or region[len(expected)].isspace()):
+        return None
+    match = DURATION_TEXT.search(region)
+    if match and match.start() == 0:
+        if match[0] != expected:
+            return (f"{where} states the duration statement {match[0]!r} but this chunk is {duration:g} seconds; "
+                    f"expected {expected!r} there")
+        return f"{where} must put {expected!r} there as its own sentence"
+    if match:
+        return f"{where} must put the duration statement {expected!r} there, not later"
+    return f"{where} is missing the required duration statement {expected!r}"
+
+
+def narrative_duration_problem(narrative, duration):
+    """Official check: statement immediately after the first [Shot 1] inside the narrative."""
+    first = narrative.find("[Shot 1]")
+    if first < 0:
+        return None
+    rest = narrative[first + len("[Shot 1]"):]
+    return _duration_problem(rest, duration, "the narrative immediately after [Shot 1]")
+
+
+def compact_duration_problem(description, duration):
+    """Compact check: statement at the description start, or right after an opening [Shot 1]."""
+    text = description.lstrip()
+    if text.startswith("[Shot 1]"):
+        where = "the Compact description immediately after [Shot 1]"
+        return _duration_problem(text[len("[Shot 1]"):], duration, where)
+    return _duration_problem(text, duration, "the start of the Compact description")
+
+
+def strip_duration_statement(prompt, mode, output_format="official"):
+    """Remove any duration sentence at the canonical spot so repair may only fix it.
+
+    Used by content-preservation checks: adding or replacing the duration statement
+    never counts as a narrative content change. Only a sentence at the canonical
+    position is removed; quoted or prose duration mentions elsewhere stay.
+    """
+    pattern = re.compile(r"Duration: \d+ seconds?\.(?=[ \t\r\n]|$)")
+    if output_format == "compact":
+        sound = re.search(r"(?mi)^[ \t]*overall_soundscape[ \t]*:", prompt)
+        prefix = prompt[:sound.start()] if sound else prompt
+        suffix = prompt[sound.start():] if sound else ""
+        head = re.match(r"(\s*(?:\[Shot 1\]\s*)?)", prefix)
+        body = prefix[head.end():]
+        match = pattern.match(body)
+        return head[0] + body[match.end():] + suffix if match else prompt
+    field = "detailed_description" if mode == "Reference" else "integrated_multimodal_description"
+    match = re.search(r"(?ms)(^\s*" + field + r"\s*:[ \t]*)(.*?)(?=^\s*overall_soundscape\s*:|\Z)", prompt)
+    if not match:
+        return prompt
+    body = match[2]
+    first = body.find("[Shot 1]")
+    if first < 0:
+        return prompt
+    after = first + len("[Shot 1]")
+    tail = body[after:]
+    leading = len(tail) - len(tail.lstrip())
+    stripped = pattern.match(tail[leading:])
+    if not stripped:
+        return prompt
+    end = after + leading + stripped.end()
+    return prompt[:match.start(2)] + body[:after + leading] + body[end:] + prompt[match.end(2):]
+
+
+def validate_output(prompt, mode, duration, assets=None, directives=None):
     """Validate the supplied guide's syntax against this request's local namespace.
 
     Literals are excluded from syntax checks. Word counts and story consistency
@@ -40,18 +116,29 @@ def validate_output(prompt, mode, duration, assets=None):
         return re.search(r"(?ms)^\s*" + name + r"\s*:[ \t]*(.*?)^\s*" + following + r"\s*:", text)[1].strip()
     narrative = section(field, "overall_soundscape")
     labels = list(re.finditer(r"\[Shot (\d+)\]", narrative))
+    headers = ([labels[0]] + [m for m in labels[1:] if re.match(r"\s+At\b", narrative[m.end():]) or not narrative[:m.start()].split("\n")[-1].strip()]
+               if labels else [])
+    if directive_enabled(directives, "shots") and (len(headers) > 1 or any(int(m[1]) > 1 for m in labels)):
+        invalid("the single continuous shot (shots) directive allows only [Shot 1] in the narrative", True)
     if not labels or labels[0][1] != "1":
         invalid("the local narrative must start with [Shot 1]")
     if mode != "Reference" and narrative[:labels[0].start()].strip():
         invalid("the Base narrative must begin with [Shot 1]")
-    headers = [labels[0]] + [m for m in labels[1:] if re.match(r"\s+At\b", narrative[m.end():]) or not narrative[:m.start()].split("\n")[-1].strip()]
+    duration_problem = narrative_duration_problem(narrative, duration)
+    if duration_problem:
+        invalid(duration_problem, True)
     if [int(m[1]) for m in headers] != list(range(1, len(headers) + 1)):
         invalid("shot numbering must be consecutive and request-local")
     if any(int(m[1]) > len(headers) or int(m[1]) < 1 for m in labels):
         invalid("an undefined local shot is referenced")
     previous_cut = 0
     for i, header in enumerate(headers):
-        cut = re.match(r"\s+At\s+(\d{2}:\d{2}\.\d{3})\b", narrative[header.end():])
+        rest = narrative[header.end():]
+        if i == 0:
+            # The canonical duration sentence sits right after [Shot 1]; a cut
+            # timestamp after it is still the first shot's invalid cut timestamp.
+            rest = re.sub(r"^\s+Duration: \d+ seconds?\.", "", rest, count=1)
+        cut = re.match(r"\s+At\s+(\d{2}:\d{2}\.\d{3})\b", rest)
         if i == 0:
             if cut:
                 invalid("the first shot must not have a cut timestamp")

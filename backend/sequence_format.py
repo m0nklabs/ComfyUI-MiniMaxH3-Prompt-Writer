@@ -1,7 +1,8 @@
 """Compact changes the final writing contract, not Sequence orchestration."""
 import re
 
-from .sequence_output import LABEL, STAMP, without_literals, invalid
+from .sequence_directives import enabled as directive_enabled
+from .sequence_output import LABEL, STAMP, compact_duration_problem, without_literals, invalid
 
 
 COMPACT_CONTRACT = """Write one complete, self-contained descriptive video prompt in natural language.
@@ -17,13 +18,19 @@ N/A unless the raw brief or instructions request music; then briefly describe on
 Start from the current preceding prompt, develop this interval's allocation and reach its intended ending. Establish enough scene context for this prompt to work independently. Never replay a completed event just because the temporal plan mentions it."""
 
 
-def validate_compact(prompt, duration, assets):
+def validate_compact(prompt, duration, assets, directives=None):
     text = without_literals(prompt)
     if not prompt.strip():
         invalid("the model returned no descriptive prompt")
+    shots = re.findall(r"\[Shot (\d+)\]", text)
+    if directive_enabled(directives, "shots") and any(shot != "1" for shot in shots):
+        invalid("the single continuous shot (shots) directive allows only [Shot 1] in the Compact description", True)
     if "```" in text or re.match(r"\s*[\[{]", text) and not re.match(r"\s*\[Shot 1\]", text):
         invalid("the model returned a wrapper instead of a descriptive prompt")
-    compact_parts(text)
+    description, _, _ = compact_parts(text)
+    duration_problem = compact_duration_problem(description, duration)
+    if duration_problem:
+        invalid(duration_problem, True)
     if re.search(r"(?mi)^\s*(?:subject_definitions|retention_analysis|integrated_multimodal_description|detailed_description|summary)\s*:", text):
         invalid("the model used official section markup instead of Compact prose", True)
     available = {a["reference"] for a in assets or []}
@@ -36,7 +43,6 @@ def validate_compact(prompt, duration, assets):
     for match in STAMP.finditer(text):
         if int(match[2]) >= 60 or int(match[1]) * 60 + int(match[2]) + int(match[3]) / 1000 > duration:
             invalid("the model returned a timestamp outside this chunk's duration")
-    shots = re.findall(r"\[Shot (\d+)\]", text)
     if shots and shots[0] != "1":
         invalid("the model did not start local shot numbering at Shot 1")
     if prompt.count("<d>") != prompt.count("</d>"):
