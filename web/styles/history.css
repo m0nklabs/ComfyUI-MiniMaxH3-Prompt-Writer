@@ -1,6 +1,6 @@
 /* Do not restyle or relocate Generated prompt. Follow both native toolbars. */
-.h3ps-root:not(.has-work-tabs) .h3ps-history-toggle,
-.h3ps-root:not(.has-work-tabs) .h3ps-history-save,
+.h3ps-root:not(.has-history-tools) .h3ps-history-toggle,
+.h3ps-root:not(.has-history-tools) .h3ps-history-save,
 .h3ps-root:not(.is-history-open) .h3ps-history-heading,
 .h3ps-root.is-history-open :is(.h3ps-output-badges, [data-output-label], [data-output-mobile-label]),
 .h3ps-root.has-work-tabs [data-clear-menu] :is([data-draft-save],[data-draft-load],[data-clear-action],hr),
@@ -12,6 +12,13 @@
 .h3ps-root.has-work-tabs .h3ps-output-badges:has([data-undo-edits][hidden]) { display:none; }
 .h3ps-output-actions .h3ps-history-save.h3ps-secondary-button {
   margin-left:auto; margin-right:7px; padding-inline:9px; flex:none;
+}
+/* Sequence has no single-mode output panel; History borrows its slot. */
+.h3ps-root.is-sequence.is-history-open .h3ps-output-panel { display:flex; }
+.h3ps-root.is-sequence.is-history-open .h3ps-sequence-output { display:none; }
+.h3ps-sequence-output > header .h3ps-history-save {
+  height:calc(30px * var(--h3ps-interface-scale-soft)); margin:0; padding-inline:9px;
+  font-size:var(--h3ps-font-caption);
 }
 .h3ps-root .h3ps-history-toggle,
 .h3ps-history button:not(.h3ps-history-row),
@@ -209,6 +216,12 @@
 .h3ps-history-detail p {
   margin:0; font-size:var(--h3ps-font-subheading); line-height:1.62; white-space:pre-wrap; color:var(--h3ps-text);
 }
+.h3ps-history-chunks { display:grid; gap:10px; }
+.h3ps-history-chunk { padding:10px 12px; border:1px solid var(--h3ps-border); border-radius:8px; background:var(--h3ps-surface); }
+.h3ps-history-chunk > small { display:block; margin-bottom:6px; color:var(--h3ps-muted); font-size:var(--h3-book-small); }
+.h3ps-history-direction { margin:0 0 6px; }
+.h3ps-history-direction b { color:var(--h3ps-text-secondary); font-weight:600; margin-right:6px; }
+.h3ps-history-empty-prompt { color:var(--h3ps-muted); font-style:italic; }
 .h3ps-history-media { display:flex; flex-wrap:wrap; gap:11px; padding:16px 0 4px; }
 .h3ps-history-media figure { margin:0; text-align:center; width:clamp(72px,20%,128px); }
 .h3ps-history-media .h3ps-book-preview { width:100%; height:76px; }

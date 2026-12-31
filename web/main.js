@@ -4470,7 +4470,10 @@ function createStudio() {
     },
     refresh: () => { syncWorkspace(); renderMedia(studio.mode); },
     clearMedia: () => clearCurrentMedia(),
-    settled: (status) => studio.desktopNotifications.notify(status === "complete" ? "Sequence generation finished." : "Sequence needs attention. Open Writer for details."),
+    settled: (status) => {
+      if (status === "complete") studio.book?.recordSequenceRun?.(status);
+      studio.desktopNotifications.notify(status === "complete" ? "Sequence generation finished." : "Sequence needs attention. Open Writer for details.");
+    },
     error(error) {
       const chunk = error.chunkId && Array.from(root.querySelectorAll("[data-chunk]")).find(el => el.dataset.chunk === error.chunkId);
       const note = chunk?.querySelector("[data-seq-attention]");

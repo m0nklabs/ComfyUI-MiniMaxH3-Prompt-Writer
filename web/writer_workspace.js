@@ -3,7 +3,7 @@ import { createBookStorage } from "./book_storage.js";
 import { updateDuration } from "./writer_controls.js";
 import { createBookTabs } from "./book_tabs.js";
 import { availableVideoMode } from "./studio_state.js";
-import { clone, currentWork, freshWork, fromTextDraft, keyFor, mediaRefs, newBook, restoreChoice, spaceFor } from "./writer_book.js";
+import { clone, currentWork, freshWork, fromTextDraft, keyFor, mediaRefs, newBook, recordSequenceRun as recentSequenceRun, restoreChoice, spaceFor } from "./writer_book.js";
 
 // The existing editors are projections of one work at a time. Never use a
 // different tab's live session or reassign a draft by its displayed name.
@@ -18,6 +18,7 @@ export function createWriterWorkspace(host) {
   const current = () => currentWork(book);
   const group = () => book.groups[book.space];
   const visible = () => book && book.space !== "music" && !studio.sequence.active;
+  const historyVisible = () => book && book.space !== "music";
   const status = new Map();
   const storage = createBookStorage({
     uid, storage:localStorage, request:workspaceRequest,
@@ -27,7 +28,7 @@ export function createWriterWorkspace(host) {
     rename(id,name) { group().tabs.find(t => t.id === id).name = name; changed(true); } });
   const thumbs = new Map();
   const context = {
-    host, current, storage, get book() { return book; }, visible, action, openWork, changed, capture,
+    host, current, storage, get book() { return book; }, visible, historyVisible, action, openWork, changed, capture,
     remember, draw, thumbnails, ready, status, get switching() { return switching || opening; },
   };
   const historyView = host.history?.(context);
@@ -121,6 +122,7 @@ export function createWriterWorkspace(host) {
     // In Standalone only Reference and Sequence have an Actions tool.
     find("[data-clear-control]").hidden = !host.hasCanvas && advanced && studio.mode !== "Reference";
     root.classList.toggle("has-work-tabs",advanced);
+    root.classList.toggle("has-history-tools",Boolean(historyVisible()));
     tabs.render(group(),advanced,t => queue?.state(t) || status.get(t.id));
     historyView?.sync();
     queue?.sync();
@@ -155,6 +157,17 @@ export function createWriterWorkspace(host) {
     draw();
     if (studio.assets.some(a => !a.version_key)) return;
     return storage.write(book,immediate);
+  }
+
+  // Sequence runs complete outside the single queue. Record the finished state
+  // in the shared Recent shelf once, using the normal book persistence path.
+  function recordSequenceRun(status) {
+    if (!book || opening || switching || failedOpen) return null;
+    if (status !== "complete" || !studio.sequence.active || book.space !== "video") return null;
+    const entry = recentSequenceRun(book, capture(), { uid, status });
+    if (!entry) return null;
+    changed(true);
+    return entry;
   }
 
   function restoreVariant() {
@@ -379,7 +392,7 @@ export function createWriterWorkspace(host) {
   document.addEventListener("visibilitychange",() => {
     if (document.visibilityState === "hidden") changed(true);
   });
-  return { open, activate, importDraft:value => openWork(fromTextDraft(book,value,uid)), changed, restoreVariant, draw, queue, historyView, storage, ready,
+  return { open, activate, importDraft:value => openWork(fromTextDraft(book,value,uid)), changed, recordSequenceRun, restoreVariant, draw, queue, historyView, storage, ready,
     close() { tabs.dismiss(); historyView?.close(false); changed(true); },
     escape:() => tabs.escape() || historyView?.escape(),
     resetVariants() { if (book) current().variants = {}; },
