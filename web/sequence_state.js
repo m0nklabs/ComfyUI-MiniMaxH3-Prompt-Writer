@@ -6,19 +6,25 @@ export const DEFAULT_SEQUENCE_INSTRUCTIONS = `Write only this target clip as a c
 The brief and explicit instructions govern intent. Use current effective media for visual evidence and reference roles, and actual accepted neighbors for continuity. Continue the preceding ending without replaying completed events; approach a following accepted opening. Re-establish the scene and subjects so this prompt works independently. Only current media labels exist in this request. First and Last constrain only their assigned boundary; an appearance reference supplies the requested traits, not a new setting.
 Use the temporal plan to allocate the requested development, including speech, atmosphere, sustained activity or physical change. Preserve explicit event timing. A boundary does not require a pause, cut, new action or conclusion. Reach a requested endpoint at its assigned time; without one, leave a natural continuing state. Keep short actions naturally paced instead of stretching them over intervals.
 Add modest, concrete natural behavior and transitions within the brief, not new story, people, consequential props, locations or motivations. Honor requested cuts, camera behavior and style; otherwise preserve the viewpoint and style without inventing camera moves. Avoid repetitive filler.
-Chunk Direction governs this interval. For refinement, apply the requested change to the current prompt while considering the accepted neighbors. Return only the full final H3 prompt, without commentary, planning or JSON.`;
+Chunk Direction governs this interval. For refinement, apply the requested change to the current prompt while considering the accepted neighbors. State the local duration in the narrative field immediately after [Shot 1] as Duration: N seconds. with the exact integer duration, using Duration: 1 second. for a one-second clip; this sentence is required in every prompt regardless of other instructions. Return only the full final H3 prompt, without commentary, planning or JSON.`;
 
 export const COMPACT_SEQUENCE_INSTRUCTIONS = `Write this interval as a complete standalone descriptive video prompt in natural language. Keep concrete scene context, useful request-local media labels and local timing where needed.
 The brief and explicit directions govern intent. Current media and the visible neighboring prompts supply scene evidence. First and Last constrain only their assigned boundary. An appearance reference supplies requested traits, not a new setting. Continue the preceding ending without replaying completed actions and approach any following opening.
 Use the temporal plan to allocate development, speech, atmosphere and sustained activity. Preserve explicit timing and dialogue. Boundaries do not require pauses, cuts or new actions. Reach a requested endpoint at its assigned time; otherwise allow a natural continuing state.
-Add modest natural behavior, not new story, people, consequential props, locations or motivations. Honor requested camera and style; otherwise invent no camera moves or cuts. Chunk Direction governs this interval. For Refine, apply the requested change to the current visible prompt. End with overall_soundscape: and a short description of scene-grounded audible sounds, then non_diegetic_music: and N/A unless music is requested. Describe requested music briefly; honor explicit no-music requests. Keep sounds modest and natural. Return only the final prompt.`;
+Add modest natural behavior, not new story, people, consequential props, locations or motivations. Honor requested camera and style; otherwise invent no camera moves or cuts. Chunk Direction governs this interval. For Refine, apply the requested change to the current visible prompt. State the local duration at the start of the description as Duration: N seconds. with the exact integer duration, using Duration: 1 second. for a one-second clip, or immediately after [Shot 1] when the description starts with it; this sentence is required in every prompt regardless of other instructions. End with overall_soundscape: and a short description of scene-grounded audible sounds, then non_diegetic_music: and N/A unless music is requested. Describe requested music briefly; honor explicit no-music requests. Keep sounds modest and natural. Return only the final prompt.`;
 export const sequenceInstructionDefault = format => format === "compact" ? COMPACT_SEQUENCE_INSTRUCTIONS : DEFAULT_SEQUENCE_INSTRUCTIONS;
-export function setSequenceFormat(state, format) {
-  if (!["official", "compact"].includes(format)) return;
-  const untouched = [DEFAULT_SEQUENCE_INSTRUCTIONS, COMPACT_SEQUENCE_INSTRUCTIONS].includes(state.instructions);
-  state.outputFormat = format;
-  if (untouched) state.instructions = sequenceInstructionDefault(format);
-}
+
+// Old untouched defaults migrate to the current defaults; custom instructions stay verbatim.
+export const LEGACY_DEFAULT_SEQUENCE_INSTRUCTIONS = `Write only this target clip as a complete standalone MiniMax H3 prompt using the supplied official guide. Keep its required sections, local 0-to-duration timing, and request-local shot numbering starting at [Shot 1] without an opening cut timestamp. Sequence intervals are context, never output labels.
+The brief and explicit instructions govern intent. Use current effective media for visual evidence and reference roles, and actual accepted neighbors for continuity. Continue the preceding ending without replaying completed events; approach a following accepted opening. Re-establish the scene and subjects so this prompt works independently. Only current media labels exist in this request. First and Last constrain only their assigned boundary; an appearance reference supplies the requested traits, not a new setting.
+Use the temporal plan to allocate the requested development, including speech, atmosphere, sustained activity or physical change. Preserve explicit event timing. A boundary does not require a pause, cut, new action or conclusion. Reach a requested endpoint at its assigned time; without one, leave a natural continuing state. Keep short actions naturally paced instead of stretching them over intervals.
+Add modest, concrete natural behavior and transitions within the brief, not new story, people, consequential props, locations or motivations. Honor requested cuts, camera behavior and style; otherwise preserve the viewpoint and style without inventing camera moves. Avoid repetitive filler.
+Chunk Direction governs this interval. For refinement, apply the requested change to the current prompt while considering the accepted neighbors. Return only the full final H3 prompt, without commentary, planning or JSON.`;
+
+export const LEGACY_COMPACT_SEQUENCE_INSTRUCTIONS = `Write this interval as a complete standalone descriptive video prompt in natural language. Keep concrete scene context, useful request-local media labels and local timing where needed.
+The brief and explicit directions govern intent. Current media and the visible neighboring prompts supply scene evidence. First and Last constrain only their assigned boundary. An appearance reference supplies requested traits, not a new setting. Continue the preceding ending without replaying completed actions and approach any following opening.
+Use the temporal plan to allocate development, speech, atmosphere and sustained activity. Preserve explicit timing and dialogue. Boundaries do not require pauses, cuts or new actions. Reach a requested endpoint at its assigned time; otherwise allow a natural continuing state.
+Add modest natural behavior, not new story, people, consequential props, locations or motivations. Honor requested camera and style; otherwise invent no camera moves or cuts. Chunk Direction governs this interval. For Refine, apply the requested change to the current visible prompt. End with overall_soundscape: and a short description of scene-grounded audible sounds, then non_diegetic_music: and N/A unless music is requested. Describe requested music briefly; honor explicit no-music requests. Keep sounds modest and natural. Return only the final prompt.`;
 
 const PREVIOUS_SEQUENCE_INSTRUCTIONS = `Write only the requested target clip as a complete MiniMax H3 prompt in the supplied official guide's format. Keep all required sections. Sequence metadata is planning context, never output prose: target time starts at zero and ends at the local duration. Translate an absolute event time by subtracting this clip's global start; events outside its interval belong elsewhere. Shot numbering restarts at [Shot 1] in every target clip, with no timestamp on its first shot.
 By default this is one continuous scene. A chunk boundary is not a cut or a new setup. Honor the user's requested cuts, camera behavior and style; otherwise preserve the existing viewpoint and visual style without inventing camera moves. Continue the predecessor's terminal physical state and ongoing motion; do not replay its approach or completed actions. Restate only the concrete scene and subject information needed to make the target clip usable independently. Predecessor media labels belong to its request, not this one: use only the current effective conditioning and its labels.
@@ -31,15 +37,152 @@ export const LEGACY_SEQUENCE_INSTRUCTIONS = `Write consecutive parts of one Mini
 Continue naturally from the previous prompt: preserve subjects, environment, lighting, camera trajectory and ongoing motion unless the user requests a change. Reintroduce the necessary context so each prompt can be used independently. Respect events at absolute sequence times and leave room for events belonging to later chunks instead of completing the entire brief in the opening chunk.
 The current chunk's instruction takes priority for that interval. Explicit user requests for cuts or other changes are ordinary creative instructions. For refinement, apply the requested change to the current prompt while considering the supplied neighbors; output only the complete revised prompt. Return plain prompt text, without commentary, JSON, or an intermediate plan.`;
 
+const OFFICIAL_LEGACY_INSTRUCTIONS = new Set([LEGACY_SEQUENCE_INSTRUCTIONS, PREVIOUS_SEQUENCE_INSTRUCTIONS, LEGACY_DEFAULT_SEQUENCE_INSTRUCTIONS]);
+const ALL_DEFAULT_INSTRUCTIONS = new Set([...OFFICIAL_LEGACY_INSTRUCTIONS, LEGACY_COMPACT_SEQUENCE_INSTRUCTIONS, DEFAULT_SEQUENCE_INSTRUCTIONS, COMPACT_SEQUENCE_INSTRUCTIONS]);
+
+export function normalizeSequenceInstructions(value, format = "official") {
+  const outputFormat = format === "compact" ? "compact" : "official";
+  if (typeof value !== "string") return sequenceInstructionDefault(outputFormat);
+  if (OFFICIAL_LEGACY_INSTRUCTIONS.has(value)) return sequenceInstructionDefault(outputFormat);
+  if (value === LEGACY_COMPACT_SEQUENCE_INSTRUCTIONS) return COMPACT_SEQUENCE_INSTRUCTIONS;
+  return value;
+}
+
+export function setSequenceFormat(state, format) {
+  if (!["official", "compact"].includes(format)) return;
+  const untouched = ALL_DEFAULT_INSTRUCTIONS.has(state.instructions);
+  state.outputFormat = format;
+  if (untouched) state.instructions = sequenceInstructionDefault(format);
+}
+
 export const MAX_CHUNK_DURATION = 15;
-export const duration = (value) => Math.max(1, Math.min(MAX_CHUNK_DURATION, Math.round(Number(value) || 10)));
-export function newChunk(seconds = 10) {
-  return { id: createSessionId(), duration: duration(seconds), instruction: "", prompt: "", additions: [], exclusions: [], undo: [], redo: [] };
+export const MIN_CHUNK_DURATION = 1;
+export const DEFAULT_DURATION_RANGE = Object.freeze({ min: MIN_CHUNK_DURATION, max: MAX_CHUNK_DURATION });
+
+export function normalizeDurationRange(value) {
+  const integer = (raw, fallback) => Number.isInteger(raw) && raw >= MIN_CHUNK_DURATION && raw <= MAX_CHUNK_DURATION ? raw : fallback;
+  const min = integer(value?.min, DEFAULT_DURATION_RANGE.min);
+  const max = integer(value?.max, DEFAULT_DURATION_RANGE.max);
+  return min <= max ? { min, max } : { ...DEFAULT_DURATION_RANGE };
+}
+export const duration = (value, range = DEFAULT_DURATION_RANGE) => {
+  const { min, max } = normalizeDurationRange(range);
+  return Math.max(min, Math.min(max, Math.round(Number(value) || 10)));
+};
+export function applyDurationRange(state, value) {
+  const range = normalizeDurationRange(value);
+  state.durationRange = range;
+  state.defaultDuration = duration(state.defaultDuration, range);
+  for (const chunk of state.chunks || []) chunk.duration = duration(chunk.duration, range);
+  return range;
+}
+
+export const DIRECTIVE_TYPES = Object.freeze(["start_anchor", "camera", "shots", "dialogue", "music", "text", "end_hold"]);
+const DIRECTIVE_TYPE_SET = new Set(DIRECTIVE_TYPES);
+
+export function directiveError(directive, earlierIds = []) {
+  if (!directive || typeof directive !== "object" || Array.isArray(directive)) return "Each scene directive must be an object.";
+  const keys = Object.keys(directive);
+  if (typeof directive.type !== "string" || !DIRECTIVE_TYPE_SET.has(directive.type)) return `Unknown scene directive type: ${typeof directive.type === "string" ? directive.type : "(missing)"}.`;
+  if (directive.type === "start_anchor") {
+    if (keys.length !== 2 || !keys.includes("type") || !keys.includes("target")) return "The start_anchor directive accepts only type and target.";
+    if (typeof directive.target !== "string" || !directive.target) return "The start_anchor directive needs a target scene id.";
+    if (!earlierIds.includes(directive.target)) return "The start_anchor target must be a scene strictly earlier in the sequence.";
+    return null;
+  }
+  if (keys.length !== 1 || keys[0] !== "type") return `The ${directive.type} directive accepts only type.`;
+  return null;
+}
+export function validateChunkDirectives(directives, earlierIds = []) {
+  if (!Array.isArray(directives)) throw Error("Scene directives must be a list.");
+  const seen = new Set();
+  return directives.map(directive => {
+    const error = directiveError(directive, earlierIds);
+    if (error) throw Error(error);
+    if (seen.has(directive.type)) throw Error(`Duplicate scene directive type "${directive.type}".`);
+    seen.add(directive.type);
+    return directive.type === "start_anchor" ? { type: "start_anchor", target: directive.target } : { type: directive.type };
+  });
+}
+export function validateSequenceDirectives(chunks) {
+  if (!Array.isArray(chunks)) throw Error("Sequence chunks must be a list.");
+  const earlier = [];
+  return chunks.map(chunk => {
+    const directives = validateChunkDirectives(chunk?.directives ?? [], earlier);
+    earlier.push(chunk?.id);
+    return directives;
+  });
+}
+export function sanitizeChunkDirectives(directives, earlierIds = []) {
+  if (!Array.isArray(directives)) return [];
+  const seen = new Set(), result = [];
+  for (const directive of directives) {
+    if (directiveError(directive, earlierIds) || seen.has(directive.type)) continue;
+    seen.add(directive.type);
+    result.push(directive.type === "start_anchor" ? { type: "start_anchor", target: directive.target } : { type: directive.type });
+  }
+  return result;
+}
+export function addDirective(chunk, directive, earlierIds = []) {
+  const error = directiveError(directive, earlierIds);
+  if (error) throw Error(error);
+  const current = Array.isArray(chunk.directives) ? chunk.directives : [];
+  const next = current.filter(item => item?.type !== directive.type);
+  next.push(directive.type === "start_anchor" ? { type: "start_anchor", target: directive.target } : { type: directive.type });
+  chunk.directives = sanitizeChunkDirectives(next, earlierIds).sort((a, b) => DIRECTIVE_TYPES.indexOf(a.type) - DIRECTIVE_TYPES.indexOf(b.type));
+  return chunk.directives;
+}
+export function removeDirective(chunk, type) {
+  const current = Array.isArray(chunk.directives) ? chunk.directives : [];
+  chunk.directives = current.filter(item => item?.type !== type);
+  return chunk.directives;
+}
+
+const escapeRegExp = text => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const phrasePattern = phrases => phrases.slice().sort((a, b) => b.length - a.length).map(phrase => phrase.split(/\s+/).map(escapeRegExp).join("\\s+")).join("|");
+const CUT_TRANSITION_PATTERN = new RegExp(`\\b(?:${phrasePattern(["cut", "cuts", "cutting", "hard cut", "jump cut", "match cut", "cut to", "scene change", "scene transition", "dissolve", "wipe", "crossfade"])})\\b`, "gi");
+const CAMERA_MOTION_PATTERN = new RegExp(`\\b(?:${phrasePattern([
+  "camera move", "camera moves", "camera movement", "camera motion", "camera pan", "camera tilt", "camera zoom", "camera dolly", "camera track", "camera orbit", "camera crane", "camera push", "camera pull",
+  "pan", "pans", "panning", "zoom", "zooms", "zooming", "dolly", "tracking shot", "crane shot", "orbit", "orbits", "orbiting", "tilt", "tilts", "tilting", "handheld", "whip pan", "push-in", "pull-out",
+])})\\b`, "gi");
+const NEGATION_WORDS = new Set(["no", "not", "never", "without", "don't", "avoid"]);
+function negatedBefore(text, index) {
+  const tokens = text.slice(0, index).toLowerCase().replace(/’/g, "'").match(/[\p{L}\p{N}]+(?:['’][\p{L}]+)*/gu) || [];
+  return tokens.slice(-3).some(token => NEGATION_WORDS.has(token));
+}
+function unnegatedPhrase(text, pattern) {
+  pattern.lastIndex = 0;
+  let match;
+  while ((match = pattern.exec(text))) {
+    if (!match[0]) { pattern.lastIndex++; continue; }
+    if (!negatedBefore(text, match.index)) return match[0];
+  }
+  return null;
+}
+export function directiveConflict(type, instruction) {
+  const kind = type && typeof type === "object" ? type.type : type;
+  if (typeof instruction !== "string" || !instruction.trim()) return null;
+  if (kind === "camera") {
+    const phrase = unnegatedPhrase(instruction, CAMERA_MOTION_PATTERN);
+    if (phrase) return { directive: kind, category: "camera motion", phrase };
+  } else if (kind === "shots" || kind === "start_anchor") {
+    const phrase = unnegatedPhrase(instruction, CUT_TRANSITION_PATTERN);
+    if (phrase) return { directive: kind, category: "cut or transition", phrase };
+  }
+  return null;
+}
+export function instructionConflicts(instruction, directives = []) {
+  if (!Array.isArray(directives)) return [];
+  return directives.map(directive => directiveConflict(directive?.type, instruction)).filter(Boolean);
+}
+
+export function newChunk(seconds = 10, range = DEFAULT_DURATION_RANGE) {
+  return { id: createSessionId(), duration: duration(seconds, range), instruction: "", prompt: "", additions: [], exclusions: [], undo: [], redo: [], directives: [] };
 }
 export const INITIAL_SEQUENCE_BRIEF = `An animated character sings while moving naturally through a simple scene.
 Around 6 seconds, the character starts a small dance and keeps singing through the end.`;
 export function newSequence() {
-  return { version: 1, outputFormat: "official", brief: INITIAL_SEQUENCE_BRIEF, instructions: DEFAULT_SEQUENCE_INSTRUCTIONS, defaultDuration: 10, aspectRatio: "16:9", first: null, last: null, references: [], chunks: [newChunk()], copyFormat: { format: "prompts", template: "{prompt}", separator: "\n\n" } };
+  return { version: 1, outputFormat: "official", brief: INITIAL_SEQUENCE_BRIEF, instructions: DEFAULT_SEQUENCE_INSTRUCTIONS, defaultDuration: 10, durationRange: { ...DEFAULT_DURATION_RANGE }, aspectRatio: "16:9", first: null, last: null, references: [], chunks: [newChunk()], copyFormat: { format: "prompts", template: "{prompt}", separator: "\n\n" } };
 }
 export function timeline(state) {
   let start = 0;
@@ -50,9 +193,17 @@ export function timeline(state) {
     return item;
   });
 }
-export function addChunk(state) { state.chunks.push(newChunk(state.defaultDuration)); }
+export function addChunk(state) { state.chunks.push(newChunk(state.defaultDuration, state.durationRange)); }
 export function deleteChunk(state, id) {
-  if (state.chunks.length > 1) state.chunks = state.chunks.filter(c => c.id !== id);
+  if (state.chunks.length <= 1 || !state.chunks.some(c => c.id === id)) return { deleted: null, clearedAnchors: [] };
+  state.chunks = state.chunks.filter(c => c.id !== id);
+  const clearedAnchors = [];
+  for (const chunk of state.chunks) {
+    if (!Array.isArray(chunk.directives) || !chunk.directives.some(d => d?.type === "start_anchor" && d.target === id)) continue;
+    chunk.directives = chunk.directives.filter(d => !(d?.type === "start_anchor" && d.target === id));
+    clearedAnchors.push(chunk.id);
+  }
+  return { deleted: id, clearedAnchors };
 }
 export function effectiveMedia(state, id, assets) {
   const index = state.chunks.findIndex(c => c.id === id);
@@ -132,30 +283,55 @@ export function reconcileMedia(state, assets) {
   return before !== JSON.stringify([state.first, state.last, state.references, state.chunks.map(c => [c.additions,c.exclusions])]);
 }
 export function sequenceInputs(state) {
-  const {version, brief, instructions, defaultDuration, aspectRatio, first, last, references, outputFormat} = state;
-  return {version, brief, instructions, defaultDuration, aspectRatio, first, last, references, outputFormat:outputFormat || "official",
-    chunks: state.chunks.map(({id,duration,instruction,prompt,additions,exclusions,attention}) => ({id,duration,instruction,prompt,additions,exclusions,...(attention ? {attention} : {})}))};
+  const {version, brief, instructions, defaultDuration, durationRange, aspectRatio, first, last, references, outputFormat} = state;
+  const earlier = [];
+  const chunks = state.chunks.map(({id,duration,instruction,prompt,additions,exclusions,attention,directives}) => {
+    const item = {id,duration,instruction,prompt,additions,exclusions,directives:sanitizeChunkDirectives(directives, earlier),...(attention ? {attention} : {})};
+    earlier.push(id);
+    return item;
+  });
+  return {version, brief, instructions, defaultDuration, durationRange:normalizeDurationRange(durationRange), aspectRatio, first, last, references, outputFormat:outputFormat || "official", chunks};
 }
 export function saveSequence(storage, state) { storage?.setItem(SEQUENCE_STORAGE_KEY, JSON.stringify(state)); }
+function normalizeStoredSequence(value, fallback) {
+  if (value?.version !== 1 || !Array.isArray(value.chunks) || !value.chunks.length) return fallback;
+  const strings = a => Array.isArray(a) ? [...new Set(a.filter(x => typeof x === "string"))] : [];
+  const outputFormat = value.outputFormat === "compact" ? "compact" : "official";
+  const range = normalizeDurationRange(value.durationRange);
+  const ids = new Set(), earlier = [];
+  const chunks = value.chunks.map(c => {
+    const source = c && typeof c === "object" && !Array.isArray(c) ? c : {};
+    const id = typeof source.id === "string" && source.id && !ids.has(source.id) ? source.id : newChunk(undefined, range).id;
+    ids.add(id);
+    const chunk = { ...newChunk(undefined, range), ...source, id, duration: duration(source.duration, range),
+      instruction: typeof source.instruction === "string" ? source.instruction : "", prompt: typeof source.prompt === "string" ? source.prompt : "",
+      additions: strings(source.additions), exclusions: strings(source.exclusions),
+      undo: Array.isArray(source.undo) ? source.undo.filter(x => typeof x === "string") : [],
+      redo: Array.isArray(source.redo) ? source.redo.filter(x => typeof x === "string") : [],
+      directives: sanitizeChunkDirectives(source.directives, earlier) };
+    if (typeof source.attention === "string" && source.attention) chunk.attention = source.attention.slice(0, 8000);
+    else delete chunk.attention;
+    earlier.push(id);
+    return chunk;
+  });
+  return { ...fallback, ...value, version: 1, outputFormat, brief: typeof value.brief === "string" ? value.brief : "",
+    instructions: normalizeSequenceInstructions(value.instructions, outputFormat),
+    defaultDuration: duration(value.defaultDuration, range), durationRange: range,
+    aspectRatio: ["1:1","2:3","3:2","3:4","4:3","9:16","16:9","21:9"].includes(value.aspectRatio) ? value.aspectRatio : fallback.aspectRatio,
+    first: typeof value.first === "string" ? value.first : null, last: typeof value.last === "string" ? value.last : null,
+    references: strings(value.references),
+    copyFormat: { format: value.copyFormat?.format === "custom" ? "custom" : "prompts",
+      template: typeof value.copyFormat?.template === "string" ? value.copyFormat.template.slice(0,8000) : "{prompt}",
+      separator: typeof value.copyFormat?.separator === "string" ? value.copyFormat.separator.slice(0,2000) : "\n\n" },
+    chunks };
+}
+export function normalizeSequence(value) {
+  return normalizeStoredSequence(value, newSequence());
+}
 export function loadSequence(storage) {
   const fallback = newSequence();
   try {
     const value = JSON.parse(storage?.getItem(SEQUENCE_STORAGE_KEY) || "null");
-    if (value?.version !== 1 || !Array.isArray(value.chunks) || !value.chunks.length) return fallback;
-    const ids = new Set();
-    const strings = a => Array.isArray(a) ? [...new Set(a.filter(x => typeof x === "string"))] : [];
-    return { ...fallback, outputFormat:value.outputFormat === "compact" ? "compact" : "official", brief: typeof value.brief === "string" ? value.brief : "",
-      instructions: typeof value.instructions === "string" && ![LEGACY_SEQUENCE_INSTRUCTIONS, PREVIOUS_SEQUENCE_INSTRUCTIONS].includes(value.instructions) ? value.instructions : sequenceInstructionDefault(value.outputFormat),
-      defaultDuration: duration(value.defaultDuration),
-      aspectRatio: ["1:1","2:3","3:2","3:4","4:3","9:16","16:9","21:9"].includes(value.aspectRatio) ? value.aspectRatio : fallback.aspectRatio,
-      first: typeof value.first === "string" ? value.first : null, last: typeof value.last === "string" ? value.last : null,
-      references: strings(value.references),
-      copyFormat: { format: value.copyFormat?.format === "custom" ? "custom" : "prompts",
-        template: typeof value.copyFormat?.template === "string" ? value.copyFormat.template.slice(0,8000) : "{prompt}",
-        separator: typeof value.copyFormat?.separator === "string" ? value.copyFormat.separator.slice(0,2000) : "\n\n" },
-      chunks: value.chunks.map(c => {
-        const id = typeof c.id === "string" && !ids.has(c.id) ? c.id : newChunk().id; ids.add(id);
-        return { ...newChunk(), ...(typeof c.attention === "string" && c.attention ? {attention:c.attention.slice(0,8000)} : {}), id, duration: duration(c.duration), instruction: typeof c.instruction === "string" ? c.instruction : "", prompt: typeof c.prompt === "string" ? c.prompt : "", additions: strings(c.additions), exclusions: strings(c.exclusions), undo: Array.isArray(c.undo) ? c.undo.filter(x => typeof x === "string") : [], redo: Array.isArray(c.redo) ? c.redo.filter(x => typeof x === "string") : [] };
-      }) };
+    return normalizeStoredSequence(value, fallback);
   } catch { return fallback; }
 }
