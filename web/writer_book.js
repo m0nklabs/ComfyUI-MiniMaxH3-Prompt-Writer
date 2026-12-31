@@ -6,6 +6,8 @@ const MODES = { video: VIDEO, image: IMAGE, music: ["Music3"] };
 export const clone = value => JSON.parse(JSON.stringify(value));
 export const spaceFor = mode => mode === "Music3" ? "music" : mode === "H3Image" ? "image" : "video";
 export const keyFor = work => work.mode === "H3Image" && work.imageTask === "edit" ? "H3ImageEdit" : work.mode;
+export const RECENT_LIMIT = 50;
+export const sequenceEntry = entry => Boolean(entry?.type === "sequence" || (entry?.sequence && typeof entry.sequence === "object"));
 export const currentWork = (book, space = book.space) => {
   const group = book.groups[space];
   return group.tabs.find(t => t.id === group.active);
@@ -83,6 +85,15 @@ export function freshWork(book, uid, copy = null, space = book.space) {
 }
 
 export function snapshot(work, { uid, name = work.name, type = "work", model, instruction } = {}) {
+  if (work.inSequence && work.sequence && typeof work.sequence === "object") {
+    return clone({
+      id:uid(), time:Date.now(), space:"video", mode:"Reference", imageTask:"describe",
+      name, type:"sequence", brief:typeof work.sequence.brief === "string" ? work.sequence.brief : "", prompt:"",
+      media:clone(Array.isArray(work.media) ? work.media : []),
+      inSequence:true, sequence:clone(work.sequence),
+      duration:work.duration, ratio:work.ratio, model, instruction,
+    });
+  }
   const key = keyFor(work), draft = work.drafts[key] || { brief:"", prompt:"" };
   const briefOnly = type === "brief";
   return clone({
@@ -94,6 +105,18 @@ export function snapshot(work, { uid, name = work.name, type = "work", model, in
 }
 
 export function fromSnapshot(book, entry, uid) {
+  if (sequenceEntry(entry)) {
+    const item = freshWork(book,uid,null,"video");
+    item.mode = "Reference";
+    item.imageTask = "describe";
+    item.name = entry.name;
+    item.media = clone(Array.isArray(entry.media) ? entry.media : []);
+    item.duration = entry.duration || 10;
+    item.ratio = entry.ratio || "16:9";
+    item.sequence = clone(entry.sequence && typeof entry.sequence === "object" ? entry.sequence : newSequence());
+    item.inSequence = true;
+    return item;
+  }
   const item = freshWork(book,uid);
   item.mode = entry.mode;
   item.imageTask = entry.imageTask || "describe";
@@ -116,12 +139,31 @@ export function restoreChoice(book, undo) {
 
 export function matchingEntries(book, section, query) {
   const words = query.toLowerCase().trim().split(/\s+/);
+  const textOf = value => typeof value === "string" ? [value]
+    : Array.isArray(value) ? value.flatMap(textOf)
+    : value && typeof value === "object" ? Object.values(value).flatMap(textOf) : [];
   return book[section].filter(item => {
     if (item.space !== book.space) return false;
+    const sequence = item.sequence && typeof item.sequence === "object" ? item.sequence : null;
+    const chunks = Array.isArray(sequence?.chunks) ? sequence.chunks : [];
     const haystack = [item.name,item.brief,item.prompt,item.mode,item.model,
-      ...item.media.map(a => a.filename)].join("\n").toLowerCase();
+      ...(sequence ? [sequence.brief, sequence.instructions,
+        ...chunks.flatMap(chunk => [chunk?.instruction, chunk?.prompt, ...textOf(chunk?.directives)])] : []),
+      ...(item.media || []).map(a => a.filename)].join("\n").toLowerCase();
     return words.every(w => haystack.includes(w));
   });
+}
+
+export function appendRecent(book, entry, limit = RECENT_LIMIT) {
+  book.recent.unshift(entry);
+  if (book.recent.length > limit) book.recent.splice(limit);
+  return entry;
+}
+
+// Completed sequence runs share the single Writer Recent shelf and its cap.
+export function recordSequenceRun(book, work, { uid, status = "complete" } = {}) {
+  if (status !== "complete" || !work?.inSequence || !work?.sequence) return null;
+  return appendRecent(book, snapshot(work, { uid, type:"sequence" }));
 }
 
 export function fromTextDraft(book, value, uid) {

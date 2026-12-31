@@ -47,10 +47,22 @@ export function tabPage(first, end, total, direction, edge = false) {
   return null;
 }
 
-export const frameLabel = entry => entry.space === "image" || entry.mode === "H3Image"
-  ? (entry.imageTask === "edit" ? "Image Edit" : "Text to Image") : entry.mode;
+export const sequenceEntry = entry => Boolean(entry?.type === "sequence" || (entry?.sequence && typeof entry.sequence === "object"));
+
+export const frameLabel = entry => sequenceEntry(entry) ? "Sequence"
+  : entry.space === "image" || entry.mode === "H3Image"
+    ? (entry.imageTask === "edit" ? "Image Edit" : "Text to Image") : entry.mode;
 
 export function workContents(entry) {
+  if (sequenceEntry(entry)) {
+    const chunks = Array.isArray(entry.sequence?.chunks) ? entry.sequence.chunks : [];
+    const prompts = chunks.filter(chunk => typeof chunk?.prompt === "string" && chunk.prompt.trim()).length;
+    const count = Array.isArray(entry.media) ? entry.media.length : 0;
+    return ["Sequence",
+      chunks.length && (chunks.length === 1 ? "1 chunk" : chunks.length + " chunks"),
+      prompts && (prompts === 1 ? "1 prompt" : prompts + " prompts"),
+      count && (count === 1 ? "1 file" : count + " files")].filter(Boolean).join(" · ");
+  }
   const count = entry.media.length;
   return [entry.brief?.trim() && "Brief", entry.prompt?.trim() && "Prompt",
     count && (count === 1 ? "1 file" : count + " files"),

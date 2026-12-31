@@ -1,14 +1,12 @@
-import { clone, keyFor, snapshot } from "./writer_book.js";
+import { appendRecent, clone, keyFor, snapshot } from "./writer_book.js";
 import { generationButtonMarkup } from "./writer_controls.js";
 
-const recentLimit = 50;
 const sleep = ms => new Promise(resolve => setTimeout(resolve,ms));
 
 // Completion never targets "the current tab". Even an inactive mode can receive
 // a result, but only when the submitted text and the ordered references match.
 export function finishJob(book, entry, owner, prompt, meta) {
-  book.recent.unshift({ ...entry, prompt, time:Date.now() });
-  book.recent.splice(recentLimit);
+  appendRecent(book, { ...entry, prompt, time:Date.now() });
   const work = book.groups[entry.space].tabs.find(w => w.id === owner);
   const key = keyFor(entry);
   const draft = work?.drafts[key];
