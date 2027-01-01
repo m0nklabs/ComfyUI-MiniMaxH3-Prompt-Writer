@@ -102,6 +102,7 @@ const styleModules = [
   "prompts",
   "overlays",
   "music",
+  "sequence",
   "responsive",
 ];
 const styleSources = Object.fromEntries(await Promise.all(styleModules.map(async (name) => [
@@ -109,7 +110,7 @@ const styleSources = Object.fromEntries(await Promise.all(styleModules.map(async
   await readFile(new URL(`../web/styles/${name}.css`, import.meta.url), "utf8"),
 ])));
 const stylesSource = styleModules.map((name) => styleSources[name]).join("\n");
-const skinSource = ["tokens", "themes/dark", "themes/light", "shell", "workbench", "media", "composer", "settings", "models", "providers", "prompts", "overlays", "music", "responsive"]
+const skinSource = ["tokens", "themes/dark", "themes/light", "shell", "workbench", "media", "composer", "settings", "models", "providers", "prompts", "overlays", "music", "sequence", "responsive"]
   .map((name) => styleSources[name])
   .join("\n");
 const componentStyleNames = styleModules.filter((name) => !name.startsWith("themes/") && name !== "tokens");
