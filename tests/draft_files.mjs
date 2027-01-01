@@ -155,7 +155,7 @@ test("older Sequence drafts without new fields normalize with defaults and legac
 test("Sequence drafts round-trip outline instructions, automation and chunk provenance",()=>{
   const state=newSequence();
   state.outlineInstructions="Custom storyboard instructions: keep the lantern motif.";
-  state.automation={structure:"range",count:6,min:3,max:9,durations:true,directions:true};
+  state.automation={structure:"range",count:6,min:3,max:9,durations:true,directions:true,totalSeconds:null,autoApply:false};
   state.chunks[0].locked=true; state.chunks[0].instructionSource="outline";
   addChunk(state); state.chunks[1].locked=false; state.chunks[1].instructionSource="manual";
   const draft=draftFile("sequence",state);
@@ -171,10 +171,10 @@ test("Sequence drafts round-trip outline instructions, automation and chunk prov
   assert.equal(draftFile("sequence",{...state,outlineInstructions:"x".repeat(32000)}).content.outlineInstructions.length,32000);
   const partial=value=>draftFile("sequence",{...newSequence(),automation:value}).content.automation;
   assert.deepEqual(partial({}),DEFAULT_AUTOMATION);
-  assert.deepEqual(partial({structure:"exact",count:7}),{structure:"exact",count:7,min:2,max:8,durations:false,directions:false});
-  assert.deepEqual(partial({durations:true}),{structure:"keep",count:4,min:2,max:8,durations:true,directions:false});
+  assert.deepEqual(partial({structure:"exact",count:7}),{structure:"exact",count:7,min:2,max:8,durations:false,directions:false,totalSeconds:null,autoApply:false});
+  assert.deepEqual(partial({durations:true}),{structure:"keep",count:4,min:2,max:8,durations:true,directions:false,totalSeconds:null,autoApply:false});
   assert.deepEqual(partial({structure:"range",count:12,min:12,max:12,durations:true,directions:true}),
-    {structure:"range",count:12,min:12,max:12,durations:true,directions:true});
+    {structure:"range",count:12,min:12,max:12,durations:true,directions:true,totalSeconds:null,autoApply:false});
   const legacyChunk=JSON.parse(JSON.stringify(draftFile("sequence",state)));
   delete legacyChunk.content.chunks[0].locked; delete legacyChunk.content.chunks[0].instructionSource;
   const legacyLoaded=parseDraft(JSON.stringify(legacyChunk)).content.chunks[0];

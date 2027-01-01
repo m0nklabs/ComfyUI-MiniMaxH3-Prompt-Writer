@@ -11,6 +11,9 @@ export {
 // Plain-language reason the Storyboard Plan action is unavailable, or null.
 export function planBlockReason(state) {
   const automation = normalizeAutomation(state?.automation);
+  if (automation.totalSeconds !== null && !automation.durations) {
+    return "Turn on AI durations to use a total duration target.";
+  }
   const active = automation.structure !== "keep" || automation.durations || automation.directions;
   if (!active) return "Choose a scene structure, AI durations or AI directions to plan a storyboard.";
   const kept = (Array.isArray(state?.chunks) ? state.chunks : []).filter(isKeepChunk).length;
@@ -27,7 +30,32 @@ export function planBlockReason(state) {
   if (planned > limit) {
     return `Storyboard planning can create up to ${planned} scenes, above the configured maximum of ${limit}. Raise the maximum scenes or lower the storyboard scene count.`;
   }
+  const target = outlineTargetRange(state, automation);
+  if (target && (target.target < target.min || target.target > target.max)) {
+    return `The total duration target of ${target.target} seconds is not reachable: with the current structure, duration range and fixed KEEP scenes, the storyboard can total ${target.min}–${target.max} seconds. Adjust the target, scene count or duration range.`;
+  }
   return null;
+}
+
+// Reachable total-duration range for the current chunks, KEEP scenes and duration range.
+export function outlineTargetRange(state, automation) {
+  const settings = normalizeAutomation(automation ?? state?.automation);
+  if (settings.totalSeconds === null) return null;
+  const chunks = Array.isArray(state?.chunks) ? state.chunks : [];
+  const kept = chunks.filter(isKeepChunk);
+  const keepTotal = kept.reduce((sum, chunk) => sum + (Number.isInteger(chunk.duration) ? chunk.duration : 0), 0);
+  const keepCount = kept.length;
+  const range = normalizeDurationRange(state?.durationRange);
+  let newMin, newMax;
+  if (settings.structure === "keep") {
+    newMin = newMax = Math.max(0, chunks.length - keepCount);
+  } else if (settings.structure === "exact") {
+    newMin = newMax = Math.max(0, settings.count - keepCount);
+  } else {
+    newMin = Math.max(0, settings.min - keepCount);
+    newMax = Math.max(0, settings.max - keepCount);
+  }
+  return { target: settings.totalSeconds, min: keepTotal + newMin * range.min, max: keepTotal + newMax * range.max };
 }
 
 // Ephemeral review model: the operator may edit new scenes before an explicit Apply.
@@ -181,6 +209,9 @@ export function applyOutlineReview(state, review) {
   const totalSeconds = scenes.reduce((sum, scene, index) => sum + resolvedReviewDuration(state, review, scene, index), 0);
   if (Number.isFinite(review.requiredSeconds) && totalSeconds < review.requiredSeconds) {
     throw Error(`The storyboard totals ${totalSeconds} seconds, but the Creative Brief references an explicit event at ${review.requiredSeconds} seconds. Nothing was applied; increase the review durations or regenerate.`);
+  }
+  if (automation.totalSeconds !== null && totalSeconds !== automation.totalSeconds) {
+    throw Error(`The storyboard totals ${totalSeconds} seconds, but the total duration target is ${automation.totalSeconds} seconds. Adjust the review durations or plan again.`);
   }
   const droppedSet = new Set(chunks.filter(chunk => !keepSeen.has(chunk.id)).map(chunk => chunk.id));
   const clearedAnchors = [];

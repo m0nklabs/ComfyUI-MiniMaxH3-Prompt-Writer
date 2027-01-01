@@ -1178,7 +1178,7 @@ test("storyboard automation controls persist, clamp 1..12 and Plan sends the nor
   const durations=root.querySelector("[data-outline-durations]"),directions=root.querySelector("[data-outline-directions]");
   durations.checked=true;durations.dispatchEvent(new window.Event("change",{bubbles:true}));
   directions.checked=true;directions.dispatchEvent(new window.Event("change",{bubbles:true}));
-  assert.deepEqual(state.automation,{structure:"range",count:1,min:3,max:6,durations:true,directions:true});
+  assert.deepEqual(state.automation,{structure:"range",count:1,min:3,max:6,durations:true,directions:true,totalSeconds:null,autoApply:false});
   assert.equal(loadSequence(window.localStorage).automation.directions,true);
   input("[data-seq-outline-instructions]","Custom outline instructions");
   assert.equal(root.querySelector("[data-outline-blocker]").hidden,true);

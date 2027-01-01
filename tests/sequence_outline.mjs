@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  DEFAULT_AUTOMATION, DEFAULT_OUTLINE_INSTRUCTIONS, newChunk, newSequence, normalizeSequence, sequenceInputs,
+  DEFAULT_AUTOMATION, DEFAULT_OUTLINE_INSTRUCTIONS, OUTLINE_MAX_TOTAL_SECONDS, newChunk, newSequence, normalizeSequence, sequenceInputs,
 } from "../web/sequence_state.js";
 import {
-  applyOutlineReview, isKeepChunk, planBlockReason, reviewFromOutline, reviewWarning,
+  applyOutlineReview, isKeepChunk, outlineTargetRange, planBlockReason, reviewFromOutline, reviewWarning,
 } from "../web/sequence_outline.js";
 
 function fixture() {
@@ -45,7 +45,7 @@ test("P1 state defaults, normalizers and sequenceInputs", () => {
     chunks: [{ ...newChunk(4), id: "x", locked: true, instructionSource: "outline" }],
   });
   assert.equal(custom.outlineInstructions, "Custom outline instructions");
-  assert.deepEqual(custom.automation, { structure: "exact", count: DEFAULT_AUTOMATION.count, min: 2, max: 8, durations: false, directions: true });
+  assert.deepEqual(custom.automation, { structure: "exact", count: DEFAULT_AUTOMATION.count, min: 2, max: 8, durations: false, directions: true, totalSeconds: null, autoApply: false });
   assert.equal(custom.chunks[0].locked, true);
   assert.equal(custom.chunks[0].instructionSource, "outline");
 
@@ -488,4 +488,99 @@ test("Apply clears boundary frame anchors shadowed by global First/Last and repo
   });
   assert.equal(manual.chunks[1].instructionSource, "manual");
   assert.equal(manual.chunks[1].instructionLocked, true);
+});
+
+test("P3 automation defaults and tolerant normalization of target and auto-run", () => {
+  assert.equal(OUTLINE_MAX_TOTAL_SECONDS, 1500);
+  assert.deepEqual(DEFAULT_AUTOMATION, {
+    structure: "keep", count: 4, min: 2, max: 8, durations: false, directions: false, totalSeconds: null, autoApply: false,
+  });
+  assert.deepEqual(newSequence().automation, DEFAULT_AUTOMATION);
+  assert.deepEqual(
+    normalizeSequence({ ...newSequence(), automation: { totalSeconds: 30, autoApply: true } }).automation,
+    { ...DEFAULT_AUTOMATION, totalSeconds: 30, autoApply: true },
+  );
+  for (const bad of [0, 1501, 1.5, "10", true, -5, null, undefined, Number.NaN]) {
+    assert.equal(normalizeSequence({ ...newSequence(), automation: { ...DEFAULT_AUTOMATION, totalSeconds: bad } }).automation.totalSeconds, null, `totalSeconds ${JSON.stringify(bad)}`);
+  }
+  for (const bad of ["true", 1, 0, null, undefined]) {
+    assert.equal(normalizeSequence({ ...newSequence(), automation: { ...DEFAULT_AUTOMATION, autoApply: bad } }).automation.autoApply, false, `autoApply ${JSON.stringify(bad)}`);
+  }
+  const inputs = sequenceInputs(fixture());
+  assert.deepEqual(inputs.automation, DEFAULT_AUTOMATION);
+  assert.equal(inputs.automation.totalSeconds, null);
+  assert.equal(inputs.automation.autoApply, false);
+});
+
+test("outlineTargetRange computes reachable totals for keep, exact and range structures", () => {
+  const state = fixture();
+  state.durationRange = { min: 1, max: 15 };
+  assert.equal(outlineTargetRange(state, DEFAULT_AUTOMATION), null);
+  const base = { ...DEFAULT_AUTOMATION, durations: true, totalSeconds: 30 };
+  assert.deepEqual(outlineTargetRange(state, base), { target: 30, min: 11, max: 25 });
+  assert.deepEqual(outlineTargetRange(state, { ...base, structure: "exact", count: 4 }), { target: 30, min: 12, max: 40 });
+  assert.deepEqual(outlineTargetRange(state, { ...base, structure: "range", min: 3, max: 5 }), { target: 30, min: 11, max: 55 });
+  state.durationRange = { min: 2, max: 8 };
+  assert.deepEqual(outlineTargetRange(state, base), { target: 30, min: 12, max: 18 });
+
+  const allKept = fixture();
+  allKept.chunks[1].prompt = "Accepted middle prompt";
+  assert.deepEqual(outlineTargetRange(allKept, { ...base, totalSeconds: 15 }), { target: 15, min: 15, max: 15 });
+});
+
+test("planBlockReason requires AI durations and checks total target reachability", () => {
+  const state = fixture();
+  state.durationRange = { min: 1, max: 15 };
+  state.automation = { ...DEFAULT_AUTOMATION, structure: "exact", count: 3, durations: false, totalSeconds: 20 };
+  assert.equal(planBlockReason(state), "Turn on AI durations to use a total duration target.");
+  state.automation = { ...DEFAULT_AUTOMATION, durations: false, totalSeconds: 20 };
+  assert.equal(planBlockReason(state), "Turn on AI durations to use a total duration target.");
+
+  state.automation = { ...DEFAULT_AUTOMATION, structure: "exact", count: 3, durations: true, totalSeconds: 10 };
+  assert.match(planBlockReason(state), /total duration target of 10 seconds is not reachable: .*can total 11–25 seconds/);
+  state.automation = { ...DEFAULT_AUTOMATION, structure: "exact", count: 3, durations: true, totalSeconds: 30 };
+  assert.match(planBlockReason(state), /target of 30 seconds is not reachable: .*can total 11–25 seconds/);
+  state.automation = { ...DEFAULT_AUTOMATION, structure: "exact", count: 3, durations: true, totalSeconds: 20 };
+  assert.equal(planBlockReason(state), null);
+  state.automation = { ...DEFAULT_AUTOMATION, structure: "keep", durations: true, totalSeconds: 11 };
+  assert.equal(planBlockReason(state), null);
+  state.automation = { ...DEFAULT_AUTOMATION, structure: "keep", durations: true, totalSeconds: 25 };
+  assert.equal(planBlockReason(state), null);
+  state.automation = { ...DEFAULT_AUTOMATION, structure: "keep", durations: true, totalSeconds: 26 };
+  assert.match(planBlockReason(state), /target of 26 seconds is not reachable: .*can total 11–25 seconds/);
+  state.automation = { ...DEFAULT_AUTOMATION, structure: "range", min: 2, max: 4, durations: true, totalSeconds: 100 };
+  assert.match(planBlockReason(state), /target of 100 seconds is not reachable: .*can total 10–40 seconds/);
+});
+
+test("Apply enforces the total duration target without mutating state on mismatch", () => {
+  const state = fixture();
+  state.durationRange = { min: 1, max: 15 };
+  state.automation = { ...DEFAULT_AUTOMATION, structure: "keep", durations: true, totalSeconds: 15 };
+  const review = reviewFromOutline(state, {
+    automation: state.automation,
+    duration_range: { min: 1, max: 15 },
+    scenes: [{ keep_id: "a" }, { duration: 5, instruction: "New action" }, { keep_id: "c" }],
+    total_seconds: 15,
+    required_seconds: null,
+  });
+  const wrong = { ...review, scenes: review.scenes.map(scene => ({ ...scene })) };
+  wrong.scenes[1].duration = 6;
+  const before = snapshot(state);
+  assert.throws(() => applyOutlineReview(state, wrong), /totals 16 seconds, but the total duration target is 15 seconds/);
+  assert.equal(JSON.stringify(state), JSON.stringify(before));
+  assert.equal(applyOutlineReview(state, review).count, 3);
+  assert.equal(state.chunks[1].duration, 5);
+
+  const staleTarget = fixture();
+  staleTarget.automation = { ...DEFAULT_AUTOMATION, structure: "keep", durations: true, totalSeconds: 16 };
+  const staleBefore = snapshot(staleTarget);
+  assert.throws(() => applyOutlineReview(staleTarget, {
+    automation: staleTarget.automation,
+    scenes: [
+      { keep: true, keepId: "a" },
+      { keep: false, duration: 5, instruction: "New action" },
+      { keep: true, keepId: "c" },
+    ],
+  }), /totals 15 seconds, but the total duration target is 16 seconds/);
+  assert.equal(JSON.stringify(staleTarget), JSON.stringify(staleBefore));
 });
