@@ -1296,6 +1296,60 @@ test("storyboard review shows KEEP badges, clamps new durations, warns and Apply
   await window.happyDOM.close();
 });
 
+test("storyboard review total follows the current KEEP chunk durations",async()=>{
+  const done=deferred();let payload,emit;
+  const {window,root,workspace,click,errors,flush}=await sequenceFixture({
+    run:(p,cb)=>{if(p.action==="outline"){payload=p;emit=cb;return done.promise;}return Promise.resolve();},cancel:async()=>{},
+  });
+  const state=workspace.state;
+  addChunk(state);
+  const [a,b]=state.chunks;
+  a.prompt="Accepted prompt";a.duration=6;
+  b.instruction="Move slowly";b.duration=5;
+  state.automation={structure:"keep",count:4,min:2,max:8,durations:true,directions:true};
+  workspace.refresh();
+  click('[data-seq-action="storyboard"]');
+  click('[data-seq-action="outline-plan"]');
+  await flush();
+  const outline={automation:state.automation,duration_range:{min:1,max:15},
+    scenes:[{keep_id:a.id},{duration:7,instruction:"AI direction"}],total_seconds:13,required_seconds:13};
+  emit({type:"outline",operation_id:payload.operation_id,outline});
+  done.resolve();
+  await flush();
+  const review=root.querySelector("[data-outline-review]");
+  const total=review.querySelector("[data-outline-total]");
+  assert.equal(review.hidden,false);
+  assert.match(total.textContent,/13s total/);
+  assert.match(total.textContent,/must cover 13s/);
+  const changeDuration=(action,times=1)=>{for(let i=0;i<times;i++)click(`[data-chunk="${a.id}"] [data-seq-action="${action}"]`);};
+  changeDuration("increase");
+  assert.equal(a.duration,7);
+  assert.match(total.textContent,/14s total/);
+  changeDuration("decrease",2);
+  assert.equal(a.duration,5);
+  assert.match(total.textContent,/12s total/);
+  click('[data-seq-action="outline-apply"]');
+  assert.equal(review.hidden,false);
+  assert.equal(state.chunks.length,2);
+  assert.equal(state.chunks[1],b);
+  assert.equal(errors.length,1);
+  assert.match(errors[0],/13 seconds/);
+  assert.match(errors[0],/Nothing was applied/);
+  changeDuration("increase");
+  assert.equal(a.duration,6);
+  assert.match(total.textContent,/13s total/);
+  click('[data-seq-action="outline-apply"]');
+  assert.equal(review.hidden,true);
+  assert.equal(state.chunks.length,2);
+  assert.equal(state.chunks[0],a);
+  assert.equal(a.prompt,"Accepted prompt");
+  assert.equal(state.chunks[1].duration,7);
+  assert.equal(state.chunks[1].instruction,"AI direction");
+  assert.equal(state.chunks[1].instructionSource,"outline");
+  assert.equal(state.chunks[1].prompt,"");
+  await window.happyDOM.close();
+});
+
 test("storyboard failures and Discard preserve the prior review, state and persistence",async()=>{
   const queue=[];
   const wait=()=>{let resolve,reject;const promise=new Promise((res,rej)=>{resolve=res;reject=rej;});return {promise,resolve,reject};};

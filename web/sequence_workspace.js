@@ -189,7 +189,10 @@ export function createSequenceWorkspace(host) {
       const warning = reviewWarning(state, outlineReview);
       warningBox.textContent = warning.message;
       warningBox.hidden = !warning.message;
-      const total = outlineReview.scenes.reduce((sum, scene) => sum + (Number.isFinite(scene.duration) ? scene.duration : 0), 0);
+      const total = outlineReview.scenes.reduce((sum, scene) => {
+        const seconds = scene.keep ? chunksById.get(scene.keepId)?.chunk.duration : scene.duration;
+        return sum + (Number.isFinite(seconds) ? seconds : 0);
+      }, 0);
       box.querySelector("[data-outline-total]").textContent = `${outlineReview.scenes.length} scene${outlineReview.scenes.length === 1 ? "" : "s"} · ${total}s total`
         + (Number.isFinite(outlineReview.requiredSeconds) ? ` · must cover ${outlineReview.requiredSeconds}s` : "");
     } else {
