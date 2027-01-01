@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { currentWork, mediaRefs, newBook, snapshot, fromSnapshot, matchingEntries, recordSequenceRun, clone, RECENT_LIMIT } from "../web/writer_book.js";
+import { currentWork, mediaRefs, newBook, snapshot, fromSnapshot, matchingEntries, recordSequenceRun, clone, withoutPlanPreview, RECENT_LIMIT } from "../web/writer_book.js";
 import { frameLabel, workContents } from "../web/book_ui.js";
 import { newSequence, addChunk } from "../web/sequence_state.js";
 import { createSequenceController } from "../web/sequence_controller.js";
@@ -204,10 +204,11 @@ test("P1 outline settings, locks and provenance survive Save work, History resto
   assert.equal(recentStored.sequence.outlineInstructions, seq.outlineInstructions);
   assert.deepEqual(recentStored.sequence.chunks.map(c => [c.locked, c.instructionSource]), [[true,"outline"],[false,"manual"]]);
   assert.deepEqual(matchingEntries(b, "recent", "LANTERN CHOREOGRAPHY").map(e => e.id), [recent.id]);
-  assert.deepEqual(fromSnapshot(b, recentStored, uid).sequence, clone(work.sequence));
+  assert.equal(recentStored.sequence.planPreview, null);
+  assert.deepEqual(fromSnapshot(b, recentStored, uid).sequence, withoutPlanPreview(clone(work)).sequence);
 });
 
-test("P2 fields survive Save work, History restore, Recent and plan preview search", () => {
+test("P2 fields survive Save work and History restore; plan preview stays out of automatic Recent", () => {
   const { b, work, seq } = sequenceFixture();
   const saved = snapshot(work, { uid, name:"P2 saved" });
   const stored = JSON.parse(JSON.stringify(saved));
@@ -243,14 +244,15 @@ test("P2 fields survive Save work, History restore, Recent and plan preview sear
   const recent = recordSequenceRun(b, work, { uid, status:"complete" });
   const recentStored = JSON.parse(JSON.stringify(recent));
   assert.equal(recentStored.sequence.maxChunks, 37);
-  assert.deepEqual(recentStored.sequence.planPreview, seq.planPreview);
+  assert.equal(recentStored.sequence.planPreview, null);
+  assert.deepEqual(work.sequence.planPreview, seq.planPreview);
   assert.deepEqual(recentStored.sequence.chunks.map(c => [c.instructionLocked, c.promptSource, c.promptLocked]),
     [[true, "manual", false], [false, "ai", true]]);
   assert.deepEqual(recentStored.sequence.chunks[1].directives,
     [{ type:"frame_anchor", role:"first", asset:"asset-first" }, { type:"camera" }]);
   assert.deepEqual(recentStored.sequence.chunks[0].undoSource, ["manual"]);
   assert.deepEqual(recentStored.sequence.chunks[0].redoSource, ["ai"]);
-  assert.deepEqual(matchingEntries(b, "recent", "planpreviewending").map(e => e.id), [recent.id]);
+  assert.deepEqual(matchingEntries(b, "recent", "planpreviewending").map(e => e.id), []);
 });
 
 test("sequence work summarizes chunks, prompts and files for History", () => {
@@ -276,7 +278,9 @@ test("completed sequence runs add exactly one Recent entry; other terminal state
   assert.equal(b.recent[0], first);
   assert.equal(first.type, "sequence");
   assert.equal(first.name, work.name);
-  assert.deepEqual(first.sequence, work.sequence);
+  assert.equal(first.sequence.planPreview, null);
+  assert.ok(Array.isArray(work.sequence.planPreview));
+  assert.deepEqual(first.sequence, withoutPlanPreview(work).sequence);
   assert.deepEqual(first.media, clone(work.media));
   assert.equal(first.brief, work.sequence.brief);
   assert.equal(run("complete").type, "sequence");

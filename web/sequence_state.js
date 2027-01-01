@@ -424,7 +424,12 @@ export function sequenceInputs(state) {
   });
   return {version, brief, instructions, outlineInstructions:normalizeOutlineInstructions(outlineInstructions), automation:normalizeAutomation(automation), defaultDuration, durationRange:normalizeDurationRange(durationRange), maxChunks:normalizeMaxChunks(maxChunks), aspectRatio, first, last, references, outputFormat:outputFormat || "official", chunks};
 }
-export function saveSequence(storage, state) { storage?.setItem(SEQUENCE_STORAGE_KEY, JSON.stringify(state)); }
+export function saveSequence(storage, state) {
+  // The plan preview is live workspace state; only explicit saves keep it.
+  const saved = state && typeof state === "object" ? { ...state } : state;
+  if (saved && typeof saved === "object") delete saved.planPreview;
+  storage?.setItem(SEQUENCE_STORAGE_KEY, JSON.stringify(saved));
+}
 function normalizeStoredSequence(value, fallback) {
   if (value?.version !== 1 || !Array.isArray(value.chunks) || !value.chunks.length) return fallback;
   const strings = a => Array.isArray(a) ? [...new Set(a.filter(x => typeof x === "string"))] : [];

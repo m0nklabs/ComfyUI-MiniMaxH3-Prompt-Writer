@@ -37,7 +37,7 @@ export function createSequenceController({ state, snapshot, prepare, run, cancel
       let expected, pending, stoppedForAttention = false;
       try {
         const broken = state.chunks.find(c => missingReference(c.instruction) ||
-          (missingReference(c.prompt) && (action === "refine" || !requested.includes(c))));
+          (missingReference(c.prompt) && (action === "refine" || !targets.includes(c))));
         if (broken || missingReference(instruction)) {
           const id = broken?.id || chunkId;
           const index = state.chunks.findIndex(c => c.id === id);

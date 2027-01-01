@@ -96,6 +96,30 @@ test("opening another window is read-only, including normalized transient state"
   assert.deepEqual(requests,["read"]);
 });
 
+test("automatic book persistence omits the live plan preview while saved work keeps it", async () => {
+  const local = store(), remote = book();
+  let sent;
+  const api = createBookStorage({storage:local, session:store(), uid, onError:assert.fail, onSaved:()=>{},
+    request:async ({action, book:target}) => {
+      if (action === "read") return {scope:"test", revision:1, book:structuredClone(remote)};
+      sent = structuredClone(target);
+      return {revision:2};
+    }});
+  const b = await api.open();
+  const work = currentWork(b);
+  const preview = [{chunkId:"c1", progression:"LIVE PLAN", ending:"LIVE ENDING"}];
+  work.inSequence = true;
+  work.sequence = { version:1, brief:"", chunks:[{id:"c1", prompt:"x"}], planPreview:structuredClone(preview) };
+  b.saved = [snapshot(work, {uid, name:"Explicit save"})];
+  assert.deepEqual(b.saved[0].sequence.planPreview, preview);
+  assert.equal(await api.write(b, true), true);
+  const tab = sent.groups.video.tabs.find(item => item.sequence);
+  assert.ok(tab);
+  assert.equal(tab.sequence.planPreview, null);
+  assert.deepEqual(sent.saved[0].sequence.planPreview, preview);
+  assert.deepEqual(currentWork(b).sequence.planPreview, preview);
+});
+
 test("typing journals only the draft but a changed history or pending parent survives reload",async () => {
   const local=store(), remote=book();
   remote.recent=[{prompt:"x".repeat(100000)}];

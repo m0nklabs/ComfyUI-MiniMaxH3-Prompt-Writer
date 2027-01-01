@@ -1845,6 +1845,18 @@ test("workspace shows a read-only plan preview, reflects scene order and clears 
   await window.happyDOM.close();
 });
 
+test("opening saved work keeps its plan preview live while automatic persistence drops it", async () => {
+  const {window,root,workspace}=await sequenceFixture();
+  const saved=structuredClone(workspace.state);
+  saved.planPreview=[{chunkId:saved.chunks[0].id,progression:"Saved progression",ending:"Saved ending"}];
+  workspace.loadDraft(saved);
+  assert.deepEqual(workspace.state.planPreview,saved.planPreview);
+  assert.equal(root.querySelector("[data-seq-plan]").hidden,false);
+  assert.match(root.querySelector("[data-seq-plan]").textContent,/Saved progression/);
+  assert.equal(loadSequence(window.localStorage).planPreview,null);
+  await window.happyDOM.close();
+});
+
 test("provenance badges and field locks follow manual edits, AI sources, blank fields and busy state", async () => {
   const pending=deferred(); let payload,send;
   const {window,root,workspace,click,input,errors,flush}=await sequenceFixture({run:(p,emit)=>{payload=p;send=emit;return pending.promise;},cancel:async()=>{}});
@@ -1967,6 +1979,24 @@ test("locked prompts block per-chunk Generate and Refine and controller skips th
   assert.equal(runs.length,0);
   assert.equal(warnings.length,2);
   assert.match(warnings[1].message,/1 locked prompt was skipped/);
+});
+
+test("locked retained prompts with missing media tags stop all and missing runs", async () => {
+  for (const action of ["all","missing"]) {
+    const state=newSequence(); addChunk(state);
+    const [free,locked]=state.chunks;
+    free.prompt=""; free.promptSource="manual"; free.promptLocked=false;
+    locked.prompt="<Missing Picture 2> stays"; locked.promptSource="manual"; locked.promptLocked=true;
+    if (action==="missing") locked.attention="needs review";
+    const errors=[], requests=[];
+    const controller=createSequenceController({state,snapshot:()=>({}),prepare:async()=>true,cancel:async()=>{},error:e=>errors.push(e),
+      run:async p=>{requests.push(p);}});
+    await controller.start(action);
+    assert.equal(requests.length,0,action);
+    assert.match(errors.at(-1).message,/Chunk 2 has missing media tags/,action);
+    assert.equal(errors.at(-1).severity,undefined);
+    assert.equal(locked.prompt,"<Missing Picture 2> stays");
+  }
 });
 
 test("scene reorder controls move scenes, preserve content and report cleared anchors", async () => {
@@ -2154,7 +2184,7 @@ test("sequence requests carry maxChunks and field provenance while plan preview 
   await window.happyDOM.close();
 });
 
-test("plan events during generation persist, appear before completion and stay after it", async () => {
+test("plan events stay live through generation without automatic persistence", async () => {
   const pending=deferred(); let payload,send;
   const {window,root,workspace,click,flush}=await sequenceFixture({run:(p,cb)=>{payload=p;send=cb;return pending.promise;},cancel:async()=>{}});
   const s=workspace.state; addChunk(s);
@@ -2166,7 +2196,8 @@ test("plan events during generation persist, appear before completion and stay a
   const panel=root.querySelector("[data-seq-plan]");
   assert.equal(panel.hidden,false);
   assert.match(panel.textContent,/Progression: Opens/);
-  assert.deepEqual(loadSequence(window.localStorage).planPreview,s.planPreview);
+  assert.match(panel.textContent,/only Save work and Save text draft keep it/);
+  assert.equal(loadSequence(window.localStorage).planPreview,null);
   send({type:"chunk",operation_id:payload.operation_id,chunk_id:s.chunks[0].id,prompt:"one"});
   assert.equal(s.chunks[0].prompt,"one");
   assert.equal(root.querySelector("[data-seq-plan]").hidden,false);
@@ -2176,6 +2207,7 @@ test("plan events during generation persist, appear before completion and stay a
   assert.deepEqual(s.planPreview,[{chunkId:s.chunks[0].id,progression:"Opens",ending:"Closes"}]);
   assert.equal(root.querySelector("[data-seq-plan]").hidden,false);
   assert.match(root.querySelector("[data-seq-plan]").textContent,/Progression: Opens/);
-  assert.deepEqual(loadSequence(window.localStorage).planPreview,s.planPreview);
+  assert.equal(loadSequence(window.localStorage).planPreview,null);
+  assert.equal(loadSequence(window.localStorage).chunks[0].prompt,"one");
   await window.happyDOM.close();
 });

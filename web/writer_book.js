@@ -163,9 +163,15 @@ export function appendRecent(book, entry, limit = RECENT_LIMIT) {
 }
 
 // Completed sequence runs share the single Writer Recent shelf and its cap.
+// The live plan preview is never part of automatic history or tab persistence.
+export function withoutPlanPreview(work) {
+  if (!work || typeof work !== "object" || !work.sequence || typeof work.sequence !== "object") return work;
+  return { ...work, sequence: { ...work.sequence, planPreview: null } };
+}
+
 export function recordSequenceRun(book, work, { uid, status = "complete" } = {}) {
   if (status !== "complete" || !work?.inSequence || !work?.sequence) return null;
-  return appendRecent(book, snapshot(work, { uid, type:"sequence" }));
+  return appendRecent(book, snapshot(withoutPlanPreview(work), { uid, type:"sequence" }));
 }
 
 export function fromTextDraft(book, value, uid) {

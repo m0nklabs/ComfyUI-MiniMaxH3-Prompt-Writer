@@ -367,7 +367,7 @@ export function createSequenceWorkspace(host) {
     const meta = doc.createElement("small"); meta.textContent = "Read-only · ephemeral until saved";
     header.append(title, meta);
     const note = doc.createElement("p"); note.className = "h3ps-outline-hint";
-    note.textContent = "Read-only: the plan is not editable and is not sent back to the model. It is saved with the work or draft while you keep working.";
+    note.textContent = "Read-only: the plan is not editable and is not sent back to the model. It stays in this tab until the next generation or reload; only Save work and Save text draft keep it.";
     const list = doc.createElement("ol"); list.className = "h3ps-sequence-plan-steps";
     for (const { step, row } of shown) {
       const item = doc.createElement("li"); item.dataset.planChunk = step.chunkId;
