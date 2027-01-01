@@ -300,6 +300,13 @@ def run_h3_pipeline(
         if assembled.get("sequence_stage") == "plan":
             raise ModelError("INVALID_SEQUENCE_PLAN", "The model stopped before completing its plan. No new chunks were written. Run Generate Sequence again.",
                              {"stage": "planning", "reason": "incomplete_response", "finish_reason": primary_finish_reason})
+        if assembled.get("sequence_stage") == "outline":
+            raise ModelError(
+                "INVALID_SEQUENCE_OUTLINE",
+                "The model stopped before completing its storyboard outline. Nothing was applied. "
+                "Adjust the storyboard settings or regenerate.",
+                {"stage": "outline", "reason": "incomplete_response", "finish_reason": primary_finish_reason},
+            )
         raise ModelError("GENERATION_INCOMPLETE", "The model did not complete the chunk. Increase the generation budget if it reached its limit.")
     if is_cancelled():
         raise ModelError("GENERATION_CANCELLED", "Generation was cancelled.")
@@ -343,6 +350,13 @@ def run_h3_pipeline(
             {"max_output_tokens": final_output_limit},
         )
     if not text.strip():
+        if assembled.get("sequence_stage") == "outline":
+            raise ModelError(
+                "INVALID_SEQUENCE_OUTLINE",
+                "The model returned no storyboard outline. Nothing was applied. "
+                "Adjust the storyboard settings or regenerate.",
+                {"stage": "outline", "reason": "empty_output"},
+            )
         raise ModelError("EMPTY_GENERATION", "The model did not produce a final prompt.")
 
     prompt = text

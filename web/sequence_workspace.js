@@ -1,6 +1,7 @@
 import { promptHighlightMarkup, createPromptMirrorHighlighter } from "./prompt_highlights.js";
 import { loadSequence, saveSequence, addChunk, deleteChunk, timeline, effectiveMedia, aggregate, duration, MAX_CHUNK_DURATION, sequenceInstructionDefault, setSequenceFormat, revisePrompt, assignReference, removeReference, reconcileMedia, syncChunkLabels, missingReference, applyDurationRange, normalizeDurationRange, normalizeSequence, directiveConflict, instructionConflicts, addDirective, removeDirective, DIRECTIVE_TYPES } from "./sequence_state.js";
 import { createSequenceController } from "./sequence_controller.js";
+import { DEFAULT_OUTLINE_INSTRUCTIONS, OUTLINE_MAX_SCENES, OUTLINE_MIN_SCENES, applyOutlineReview, normalizeAutomation, planBlockReason, resolvedReviewDuration, reviewFromOutline, reviewWarning } from "./sequence_outline.js";
 import { mediaVisualDescriptor } from "./media_visual.js";
 import { fitTextarea, formatChoiceMarkup, generationButtonMarkup, aspectRatioMarkup, bindAspectRatio, splitMenuMarkup, setSplitMenuOpen, copyButtonMarkup } from "./writer_controls.js";
 
@@ -20,6 +21,8 @@ export function createSequenceWorkspace(host) {
   const { root } = host, state = loadSequence(host.storage);
   const highlights = createPromptMirrorHighlighter(root.ownerDocument);
   let enabled = false, reader = false, selection = null, activeTarget = null;
+  let outlineReview = null, reviewBuilt = null, planningOutline = false;
+  let reviewRows = [];
   const chunks = new Map(), refineDrafts = new Map(), promptCarets = new Map();
   const svg = name => paths[name] ? `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name]}</svg>` : host.icon(name,15);
   const iconButton = (action, label, name, extra = "") => `<button type="button" class="h3ps-icon-button" data-seq-action="${action}" title="${label}" aria-label="${label}" ${extra}>${svg(name)}</button>`;
@@ -34,10 +37,13 @@ export function createSequenceWorkspace(host) {
   left.innerHTML = `<div class="h3ps-control-grid"><label class="h3ps-field h3ps-duration-field" title="Applies to the next Add chunk; existing chunks keep their durations"><span>New chunk duration <b data-seq-default-label></b></span><div><input type="range" min="1" max="${MAX_CHUNK_DURATION}" step="1" data-seq-default><i></i></div></label><div class="h3ps-field h3ps-duration-range-field" title="Clamps every chunk duration, the new chunk slider and the chunk steppers"><span>Chunk duration range</span><div class="h3ps-duration-range"><label><span>Min</span><select data-seq-range-min aria-label="Minimum chunk duration">${rangeOptions}</select></label><span aria-hidden="true">–</span><label><span>Max</span><select data-seq-range-max aria-label="Maximum chunk duration">${rangeOptions}</select></label></div></div>${aspectRatioMarkup(host.icon,"sequence-aspect")}</div>
     <section class="h3ps-sequence-media"><strong title="Add a first frame, last frame, or references to guide the sequence. In the Creative Brief, refer to them as first frame, last frame, or reference 1; inside chunks, use the shown &lt;Picture N&gt; tag.">Sequence media</strong><div data-seq-global-media></div></section>
     <label class="h3ps-brief"><span><strong>Creative brief</strong><small>Describe the whole sequence, including absolute times</small></span><textarea spellcheck="false" data-seq-brief placeholder="At around 15 seconds she stands up…"></textarea><small class="h3ps-char-count" data-seq-brief-count></small></label>
-    <section class="h3ps-music-system-prompt"><button type="button" class="h3ps-music-system-prompt-toggle" data-seq-action="instructions" aria-expanded="false"><strong>Sequence Instructions</strong><span>${host.icon("chevron",12)}</span></button><div data-seq-instructions-panel hidden><div class="h3ps-system-prompt-panel"><textarea spellcheck="false" maxlength="32000" data-seq-instructions aria-label="Sequence Instructions"></textarea><footer class="h3ps-sequence-instructions-footer">${formatChoiceMarkup("Sequence output format",[["format-official","Official"],["format-compact","Compact"]],"format-"+state.outputFormat)}${button("reset", "Restore default")}</footer></div><small class="h3ps-sequence-contract-hint" data-seq-contract></small></div></section>`;
+    <section class="h3ps-music-system-prompt"><button type="button" class="h3ps-music-system-prompt-toggle" data-seq-action="instructions" aria-expanded="false"><strong>Sequence Instructions</strong><span>${host.icon("chevron",12)}</span></button><div data-seq-instructions-panel hidden><div class="h3ps-system-prompt-panel"><textarea spellcheck="false" maxlength="32000" data-seq-instructions aria-label="Sequence Instructions"></textarea><footer class="h3ps-sequence-instructions-footer">${formatChoiceMarkup("Sequence output format",[["format-official","Official"],["format-compact","Compact"]],"format-"+state.outputFormat)}${button("reset", "Restore default")}</footer></div><small class="h3ps-sequence-contract-hint" data-seq-contract></small></div></section>
+    <section class="h3ps-music-system-prompt h3ps-outline-instructions"><button type="button" class="h3ps-music-system-prompt-toggle" data-seq-action="outline-instructions" aria-expanded="false"><strong>Outline Instructions</strong><span>${host.icon("chevron",12)}</span></button><div data-seq-outline-instructions-panel hidden><div class="h3ps-system-prompt-panel"><textarea spellcheck="false" maxlength="32000" data-seq-outline-instructions aria-label="Outline Instructions"></textarea><footer class="h3ps-sequence-instructions-footer">${button("outline-reset","Restore default")}</footer></div><small class="h3ps-sequence-contract-hint">Used only when AI plans the storyboard. Sequence Instructions and the generated prompts are unaffected.</small></div></section>
+    <section class="h3ps-music-system-prompt h3ps-storyboard"><button type="button" class="h3ps-music-system-prompt-toggle" data-seq-action="storyboard" aria-expanded="false"><strong>Storyboard</strong><span>${host.icon("chevron",12)}</span></button><div data-seq-storyboard-panel hidden><div class="h3ps-storyboard-panel"><div class="h3ps-storyboard-controls"><label class="h3ps-field"><span>Scene structure</span><select data-outline-structure aria-label="Storyboard scene structure"><option value="keep">Keep current scenes</option><option value="exact">AI chooses an exact count</option><option value="range">AI chooses a range</option></select></label><label class="h3ps-field h3ps-outline-count-field"><span>Scene count</span><input type="number" data-outline-count min="1" max="12" step="1" aria-label="Storyboard scene count"></label><label class="h3ps-field h3ps-outline-min-field"><span>Minimum scenes</span><input type="number" data-outline-min min="1" max="12" step="1" aria-label="Storyboard minimum scenes"></label><label class="h3ps-field h3ps-outline-max-field"><span>Maximum scenes</span><input type="number" data-outline-max min="1" max="12" step="1" aria-label="Storyboard maximum scenes"></label></div><div class="h3ps-storyboard-toggles"><label class="h3ps-sequence-directive"><input type="checkbox" data-outline-durations><span>AI durations</span></label><label class="h3ps-sequence-directive"><input type="checkbox" data-outline-directions><span>AI scene directions</span></label></div><small class="h3ps-outline-hint">Kept scenes are fixed: a chunk with a prompt, or a locked chunk. Lock a chunk to keep its direction. AI durations and new scene durations use the Chunk duration range.</small><p class="h3ps-sequence-notice h3ps-outline-blocker" data-outline-blocker hidden></p><div class="h3ps-outline-plan-row"><button type="button" class="h3ps-secondary-button" data-seq-action="outline-plan">Plan storyboard</button><small class="h3ps-sequence-progress" data-outline-status role="status" aria-live="polite"></small></div><section class="h3ps-outline-review" data-outline-review hidden aria-label="Storyboard review"><header><strong>Review storyboard</strong><small data-outline-total></small></header><div class="h3ps-outline-scenes" data-outline-scenes></div><p class="h3ps-sequence-notice h3ps-outline-warning" data-outline-warning hidden></p><div class="h3ps-outline-actions">${button("outline-apply", "Apply to sequence")}${button("outline-regenerate", "Regenerate")}${button("outline-discard", "Discard")}</div></section></div></div></section>`;
   root.querySelector("[data-video-inputs]").append(left);
   left.querySelector("[data-seq-brief]").value = state.brief;
   left.querySelector("[data-seq-instructions]").value = state.instructions;
+  left.querySelector("[data-seq-outline-instructions]").value = state.outlineInstructions;
   left.querySelector("[data-seq-default]").value = state.defaultDuration;
   const aspectControl = bindAspectRatio(left.querySelector(".h3ps-choice"), state.aspectRatio, value => { state.aspectRatio = value; persist(); });
   const right = document.createElement("section"); right.className = "h3ps-sequence-output"; right.setAttribute("aria-label","Generated sequence");
@@ -72,7 +78,170 @@ export function createSequenceWorkspace(host) {
     changed, progressChanged:render, error:host.error, settled:host.settled, busyChanged(busy) { if(busy) selection=null; host.busy(busy); left.inert=busy; render(); } });
   function fit(editor) {
     if (!editor || editor.closest("[hidden]")) return;
-    fitTextarea(editor, editor.matches("[data-seq-copy-template]") ? 56 : editor.value ? 90 : 52);
+    fitTextarea(editor, editor.matches("[data-seq-copy-template]") ? 56 : editor.matches("[data-outline-instruction]") ? 64 : editor.value ? 90 : 52);
+  }
+  function updateAutomation(el) {
+    const current = normalizeAutomation(state.automation), field = selector => left.querySelector(selector);
+    const clamp = (value, fallback) => {
+      if (value === "" || value === null || value === undefined) return fallback;
+      const number = Number(value);
+      return Number.isFinite(number) ? Math.max(OUTLINE_MIN_SCENES, Math.min(OUTLINE_MAX_SCENES, Math.round(number))) : fallback;
+    };
+    const structure = field("[data-outline-structure]").value;
+    const next = {
+      structure: ["keep", "exact", "range"].includes(structure) ? structure : current.structure,
+      count: clamp(field("[data-outline-count]").value, current.count),
+      min: clamp(field("[data-outline-min]").value, current.min),
+      max: clamp(field("[data-outline-max]").value, current.max),
+      durations: field("[data-outline-durations]").checked,
+      directions: field("[data-outline-directions]").checked,
+    };
+    if (next.min > next.max) {
+      if (el?.matches?.("[data-outline-min]")) next.max = next.min;
+      else if (el?.matches?.("[data-outline-max]")) next.min = next.max;
+      else { const low = Math.min(next.min, next.max), high = Math.max(next.min, next.max); next.min = low; next.max = high; }
+    }
+    state.automation = normalizeAutomation(next);
+    persist();
+    render();
+  }
+  function syncOutline() {
+    const automation = normalizeAutomation(state.automation), field = selector => left.querySelector(selector);
+    const structure = field("[data-outline-structure]");
+    structure.value = automation.structure;
+    structure.disabled = controller.busy;
+    for (const [selector, visible, value] of [
+      ["[data-outline-count]", automation.structure === "exact", automation.count],
+      ["[data-outline-min]", automation.structure === "range", automation.min],
+      ["[data-outline-max]", automation.structure === "range", automation.max],
+    ]) {
+      const input = field(selector);
+      input.hidden = !visible;
+      const container = input.closest(".h3ps-field");
+      if (container) container.hidden = !visible;
+      if (input.value !== String(value)) input.value = String(value);
+      input.disabled = controller.busy;
+    }
+    for (const [selector, checked] of [["[data-outline-durations]", automation.durations], ["[data-outline-directions]", automation.directions]]) {
+      const box = field(selector);
+      box.checked = checked;
+      box.disabled = controller.busy;
+    }
+    const outlineInstructions = field("[data-seq-outline-instructions]");
+    const text = typeof state.outlineInstructions === "string" ? state.outlineInstructions : DEFAULT_OUTLINE_INSTRUCTIONS;
+    if (outlineInstructions.value !== text) outlineInstructions.value = text;
+    const reason = planBlockReason(state);
+    const blocker = field("[data-outline-blocker]");
+    blocker.textContent = reason || "";
+    blocker.hidden = !reason;
+    field('[data-seq-action="outline-plan"]').disabled = controller.busy || !!reason;
+    field("[data-outline-status]").textContent = planningOutline ? controller.phase : "";
+    syncOutlineReview(reason);
+  }
+  function buildReview() {
+    const list = left.querySelector("[data-outline-scenes]");
+    list.replaceChildren();
+    reviewRows = [];
+    if (!outlineReview) return;
+    const range = normalizeDurationRange(state.durationRange);
+    outlineReview.durationRange = range;
+    (Array.isArray(outlineReview.scenes) ? outlineReview.scenes : []).forEach((scene, index) => {
+      const row = document.createElement("div");
+      row.className = `h3ps-outline-scene ${scene.keep ? "is-keep" : "is-new"}`;
+      row.dataset.outlineScene = "";
+      row.dataset.outlineIndex = String(index);
+      if (scene.keep) {
+        row.innerHTML = `<header><span class="h3ps-outline-keep" data-outline-keep>KEEP</span><strong data-outline-label></strong><small data-outline-read-duration></small></header><p class="h3ps-outline-read-instruction" data-outline-read-instruction></p>`;
+      } else {
+        row.innerHTML = `<header><strong data-outline-label></strong><label class="h3ps-outline-duration-field"><span>Seconds</span><input type="number" data-outline-duration step="1" min="${range.min}" max="${range.max}" aria-label="Scene ${index + 1} duration"></label></header><textarea spellcheck="false" data-outline-instruction placeholder="Optional scene direction…" aria-label="Scene ${index + 1} direction"></textarea>`;
+      }
+      list.append(row);
+      reviewRows.push({ scene, row });
+    });
+  }
+  function syncOutlineReview(reason) {
+    const box = left.querySelector("[data-outline-review]");
+    if (reviewBuilt !== outlineReview) { buildReview(); reviewBuilt = outlineReview; }
+    const hasReview = !!outlineReview;
+    box.hidden = !hasReview;
+    const warningBox = box.querySelector("[data-outline-warning]");
+    if (hasReview) {
+      const range = normalizeDurationRange(state.durationRange);
+      outlineReview.durationRange = range;
+      outlineReview.scenes.forEach(scene => {
+        if (!scene?.keep && Number.isInteger(scene?.duration)) {
+          scene.duration = Math.max(range.min, Math.min(range.max, scene.duration));
+        }
+      });
+      const chunksById = new Map(state.chunks.map((chunk, index) => [chunk.id, { chunk, index }]));
+      reviewRows.forEach(({ scene, row }, index) => {
+        const label = row.querySelector("[data-outline-label]");
+        if (scene.keep) {
+          const found = chunksById.get(scene.keepId);
+          label.textContent = found ? `Keeps current scene ${found.index + 1}` : "Keeps a current scene";
+          row.querySelector("[data-outline-read-duration]").textContent = `${found ? found.chunk.duration : scene.duration}s`;
+          const direction = found ? found.chunk.instruction : scene.instruction;
+          row.querySelector("[data-outline-read-instruction]").textContent = direction || "No direction";
+        } else {
+          label.textContent = `New scene ${index + 1}`;
+          const seconds = resolvedReviewDuration(state, outlineReview, scene, index);
+          const durationInput = row.querySelector("[data-outline-duration]");
+          durationInput.min = String(range.min); durationInput.max = String(range.max);
+          durationInput.disabled = controller.busy;
+          if (durationInput.value !== String(seconds)) durationInput.value = String(seconds);
+          const instructionInput = row.querySelector("[data-outline-instruction]");
+          instructionInput.disabled = controller.busy;
+          if (instructionInput.value !== scene.instruction) instructionInput.value = scene.instruction;
+        }
+      });
+      const warning = reviewWarning(state, outlineReview);
+      warningBox.textContent = warning.message;
+      warningBox.hidden = !warning.message;
+      const total = outlineReview.scenes.reduce((sum, scene, index) => {
+        const seconds = resolvedReviewDuration(state, outlineReview, scene, index);
+        return sum + (Number.isFinite(seconds) ? seconds : 0);
+      }, 0);
+      box.querySelector("[data-outline-total]").textContent = `${outlineReview.scenes.length} scene${outlineReview.scenes.length === 1 ? "" : "s"} · ${total}s total`
+        + (Number.isFinite(outlineReview.requiredSeconds) ? ` · must cover ${outlineReview.requiredSeconds}s` : "");
+    } else {
+      warningBox.textContent = "";
+      warningBox.hidden = true;
+    }
+    box.querySelector('[data-seq-action="outline-apply"]').disabled = controller.busy || !hasReview;
+    box.querySelector('[data-seq-action="outline-regenerate"]').disabled = controller.busy || !hasReview || !!reason;
+    box.querySelector('[data-seq-action="outline-discard"]').disabled = controller.busy || !hasReview;
+  }
+  function reviewEntry(el) {
+    const row = el.closest("[data-outline-scene]");
+    return row ? reviewRows.find(entry => entry.row === row) || null : null;
+  }
+  function updateReviewDuration(el) {
+    const entry = reviewEntry(el);
+    if (!entry || entry.scene.keep || !outlineReview) return;
+    const range = normalizeDurationRange(state.durationRange);
+    const raw = Number(el.value);
+    const next = el.value !== "" && Number.isFinite(raw) ? Math.round(raw) : entry.scene.duration;
+    entry.scene.duration = Number.isFinite(next)
+      ? Math.max(range.min, Math.min(range.max, next))
+      : range.min;
+    entry.scene.durationEdited = true;
+    el.value = String(entry.scene.duration);
+    render();
+  }
+  function updateReviewInstruction(el) {
+    const entry = reviewEntry(el);
+    if (!entry || entry.scene.keep) return;
+    entry.scene.instruction = el.value;
+  }
+  async function runOutlinePlan() {
+    if (controller.busy || planBlockReason(state)) return;
+    planningOutline = true;
+    render();
+    let outline = null;
+    try { outline = await controller.planOutline(); }
+    finally { planningOutline = false; }
+    if (outline) outlineReview = reviewFromOutline(state, outline);
+    render();
   }
   function sync() {
     left.querySelector("[data-seq-brief-count]").textContent=`${state.brief.length.toLocaleString()} characters`;
@@ -97,6 +266,7 @@ export function createSequenceWorkspace(host) {
       : "Official writes full standalone MiniMax H3 prompts using the Base guide or Reference guide for the effective media. ")
       + "Multi-chunk generation uses one internal semantic planning call, then one generation call per requested chunk. Continuity comes from current neighboring prompts. Format issues get at most one correction. Previous versions stay in Undo.";
     syncSelection();
+    syncOutline();
     right.querySelector("[data-seq-copy-format]").hidden=!reader;
     right.querySelector("[data-seq-copy-format]").inert=controller.busy;
     const custom=state.copyFormat.format==="custom", preview=reader && custom && !state.chunks.some(c=>c.attention || missingReference(c.prompt) || missingReference(c.instruction));
@@ -131,7 +301,7 @@ export function createSequenceWorkspace(host) {
   }
   function setEnabled(value) {
     if(value===enabled || (!enabled && host.isBusy())) return;
-    if(!value) controller.leave();
+    if(!value) { controller.leave(); outlineReview=null; planningOutline=false; }
     enabled=value; reader=false; selection=null; activeTarget=null;
     if(enabled && syncMedia()) persist();
     render(); host.refresh();
@@ -147,7 +317,7 @@ export function createSequenceWorkspace(host) {
   function setMarkup(el, markup) { if(el._sequenceMarkup!==markup) { el.innerHTML=markup; el._sequenceMarkup=markup; } }
   function chunkElement(c) {
     const section=document.createElement("section"); section.className="h3ps-sequence-chunk"; section.dataset.chunk=c.id;
-    section.innerHTML=`<header><strong data-seq-heading></strong><small class="h3ps-sequence-progress" data-seq-status role="status"></small><details class="h3ps-sequence-attention" data-seq-attention hidden><summary aria-label="Prompt needs attention" aria-describedby="h3ps-seq-help-${escape(c.id)}" title="Chunk needs review"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3 2 21h20L12 3Z"/><path d="M12 9v5m0 3v1"/></svg></summary><div><strong data-seq-issue></strong><p data-seq-help id="h3ps-seq-help-${escape(c.id)}"></p></div></details><div class="h3ps-sequence-duration" data-seq-chrome>${iconButton("decrease","Shorten chunk by one second","minus")}<span data-seq-duration></span>${iconButton("increase","Lengthen chunk by one second","plus")}</div>${iconButton("delete","Delete chunk","close",'data-seq-chrome')}</header>
+    section.innerHTML=`<header><strong data-seq-heading></strong><small class="h3ps-sequence-progress" data-seq-status role="status"></small><details class="h3ps-sequence-attention" data-seq-attention hidden><summary aria-label="Prompt needs attention" aria-describedby="h3ps-seq-help-${escape(c.id)}" title="Chunk needs review"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 3 2 21h20L12 3Z"/><path d="M12 9v5m0 3v1"/></svg></summary><div><strong data-seq-issue></strong><p data-seq-help id="h3ps-seq-help-${escape(c.id)}"></p></div></details><button type="button" class="h3ps-text-button h3ps-sequence-lock" data-seq-lock data-seq-chrome aria-pressed="false" title="Keep this scene when an AI storyboard is applied" aria-label="Keep this scene in AI storyboards">Keep</button><div class="h3ps-sequence-duration" data-seq-chrome>${iconButton("decrease","Shorten chunk by one second","minus")}<span data-seq-duration></span>${iconButton("increase","Lengthen chunk by one second","plus")}</div>${iconButton("delete","Delete chunk","close",'data-seq-chrome')}</header>
       <input spellcheck="false" class="h3ps-sequence-instruction" data-seq-instruction data-seq-chrome placeholder="Optional direction for this chunk…" title="Used whenever AI writes or refines this chunk.">
       <section class="h3ps-sequence-directives" data-seq-directives data-seq-chrome aria-label="Scene directives"><strong>Scene directives</strong><div class="h3ps-sequence-directive-chips">${directiveMarkup()}</div></section>
       <div class="h3ps-sequence-conditioning" data-seq-chrome aria-label="Chunk conditioning"></div>
@@ -178,6 +348,7 @@ export function createSequenceWorkspace(host) {
       el.querySelector("[data-seq-issue]").textContent=missing ? "Missing media reference" : "The model could not finish formatting this prompt";
       el.querySelector("[data-seq-help]").textContent=missing ? "Replace or remove the missing tag in this chunk." : c.attention || "";
       el.querySelector("[data-seq-duration]").textContent=`${c.duration}s`;
+      el.querySelector("[data-seq-lock]").setAttribute("aria-pressed",String(c.locked===true));
       for(const [selector,value] of [["[data-seq-instruction]",c.instruction],["[data-seq-prompt]",c.prompt]]) { const input=el.querySelector(selector); if(input.value!==value) input.value=value; input.setAttribute("aria-label",`Chunk ${c.index} ${selector.includes("prompt")?"prompt":"direction"}`); }
       const anchorSelect=el.querySelector("[data-seq-directive-anchor]"), optionsKey=earlier.join("|");
       if(anchorSelect._sequenceOptions!==optionsKey) { anchorSelect.innerHTML=earlier.map((id,index)=>`<option value="${escape(id)}">Scene ${index+1}</option>`).join(""); anchorSelect._sequenceOptions=optionsKey; }
@@ -216,6 +387,12 @@ export function createSequenceWorkspace(host) {
   }
   const slotTarget = el => ({key:el.dataset.key,previous:el.dataset.asset,chunk:el.dataset.slotChunk});
   async function action(event) {
+    const lock=event.target.closest("[data-seq-lock]");
+    if(lock) {
+      const section=lock.closest("[data-chunk]"), chunk=state.chunks.find(c=>c.id===section?.dataset.chunk);
+      if(chunk && !controller.busy && !lock.disabled) { chunk.locked=!chunk.locked; changed(); }
+      return;
+    }
     const el=event.target.closest("[data-seq-action]"); if(!el || el.disabled) return;
     const name=el.dataset.seqAction, section=el.closest("[data-chunk]"), c=state.chunks.find(c=>c.id===section?.dataset.chunk);
     try {
@@ -229,6 +406,8 @@ export function createSequenceWorkspace(host) {
         if(name==="format-official" || name==="format-compact") { setSequenceFormat(state,name.slice(7));left.querySelector('[data-seq-instructions]').value=state.instructions;persist();render();fit(left.querySelector('[data-seq-instructions]'));return; }
         if(name==="reader") { setReader(!reader); return; }
         if(name==="instructions") { const panel=left.querySelector("[data-seq-instructions-panel]"); panel.hidden=!panel.hidden; el.setAttribute("aria-expanded",String(!panel.hidden)); el.classList.toggle("is-open",!panel.hidden); fit(left.querySelector("[data-seq-instructions]")); return; }
+        if(name==="outline-instructions") { const panel=left.querySelector("[data-seq-outline-instructions-panel]"); panel.hidden=!panel.hidden; el.setAttribute("aria-expanded",String(!panel.hidden)); el.classList.toggle("is-open",!panel.hidden); fit(left.querySelector("[data-seq-outline-instructions]")); return; }
+        if(name==="storyboard") { const panel=left.querySelector("[data-seq-storyboard-panel]"); panel.hidden=!panel.hidden; el.setAttribute("aria-expanded",String(!panel.hidden)); el.classList.toggle("is-open",!panel.hidden); return; }
         if(name==="select-media") { selection=slotTarget(el.closest("[data-seq-slot]")); sync(); root.querySelector('[data-h3ps-media] .is-sequence-selectable')?.focus({preventScroll:true}); return; }
         if(name==="selection-cancel") { selection=null; sync(); return; }
         if(name==="copy-default" || name==="copy-custom") { state.copyFormat.format=name==="copy-custom"?"custom":"prompts"; persist(); sync(); fit(right.querySelector("[data-seq-copy-template]")); return; }
@@ -252,6 +431,20 @@ export function createSequenceWorkspace(host) {
         else if(name==="increase" || name==="decrease") { const limits=normalizeDurationRange(state.durationRange); c.duration=Math.max(limits.min,Math.min(limits.max,c.duration+(name==="increase"?1:-1))); }
         else if(name==="undo" || name==="redo") revisePrompt(c,name);
         else if(name==="reset") { state.instructions=sequenceInstructionDefault(state.outputFormat); left.querySelector("[data-seq-instructions]").value=state.instructions; fit(left.querySelector("[data-seq-instructions]")); }
+        else if(name==="outline-reset") { state.outlineInstructions=DEFAULT_OUTLINE_INSTRUCTIONS; const field=left.querySelector("[data-seq-outline-instructions]"); field.value=state.outlineInstructions; fit(field); }
+        else if(name==="outline-plan") { await runOutlinePlan(); return; }
+        else if(name==="outline-regenerate") { if(outlineReview) await runOutlinePlan(); return; }
+        else if(name==="outline-apply") {
+          if(!outlineReview) return;
+          const applied=applyOutlineReview(state,outlineReview);
+          outlineReview=null;
+          const parts=[`Applied the storyboard: ${applied.count} scene${applied.count===1?"":"s"}.`];
+          if(applied.droppedIds.length) parts.push(`Dropped ${applied.droppedIds.length} unlocked ${applied.droppedIds.length===1?"chunk":"chunks"}.`);
+          if(applied.clearedAnchors.length) parts.push(`Cleared ${applied.clearedAnchors.length} start-anchor ${applied.clearedAnchors.length===1?"directive":"directives"}.`);
+          showNotice(parts.join(" "));
+          changed(); return;
+        }
+        else if(name==="outline-discard") { outlineReview=null; render(); return; }
         else if(name==="generate") { controller.start("generate",c.id); return; }
         else if(name==="refine-open" || name==="refine-close") { refineDrafts.set(c.id,{open:name==="refine-open"}); section.querySelector("[data-seq-refine]").hidden=name==="refine-close"; return; }
         else if(name==="refine") { controller.start("refine",c.id,section.querySelector("[data-seq-refine-instruction]").value); return; }
@@ -273,7 +466,7 @@ export function createSequenceWorkspace(host) {
     if(event.target.matches("[data-seq-instruction]")) {
       const conflicts=instructionConflicts(event.target.value,c.directives || []);
       if(conflicts.length) { host.error(conflictError(conflicts[0].directive,conflicts[0])); event.target.value=c.instruction; render(); return; }
-      c.instruction=event.target.value; persist(); render();
+      c.instruction=event.target.value; c.instructionSource="manual"; persist(); render();
     }
   });
   right.addEventListener("change",event=>{
@@ -321,13 +514,20 @@ export function createSequenceWorkspace(host) {
     const el=event.target;
     if(el.matches("[data-seq-brief]")) {state.brief=el.value;fit(el);}
     if(el.matches("[data-seq-instructions]")) { state.instructions=el.value; fit(el); }
+    if(el.matches("[data-seq-outline-instructions]")) { state.outlineInstructions=el.value.slice(0,32000); fit(el); }
     if(el.matches("[data-seq-default]")) state.defaultDuration=duration(el.value,state.durationRange);
     if(el.matches("[data-seq-range-min],[data-seq-range-max]")) { updateDurationRangeControl(el); return; }
+    if(el.matches("[data-outline-structure],[data-outline-count],[data-outline-min],[data-outline-max],[data-outline-durations],[data-outline-directions]")) { updateAutomation(el); return; }
+    if(el.matches("[data-outline-duration]")) { updateReviewDuration(el); return; }
+    if(el.matches("[data-outline-instruction]")) { updateReviewInstruction(el); fit(el); return; }
     persist(); sync();
   });
   left.addEventListener("change",event=>{
     if(controller.busy) return;
     if(event.target.matches("[data-seq-range-min],[data-seq-range-max]")) updateDurationRangeControl(event.target);
+    else if(event.target.matches("[data-outline-structure],[data-outline-count],[data-outline-min],[data-outline-max],[data-outline-durations],[data-outline-directions]")) updateAutomation(event.target);
+    else if(event.target.matches("[data-outline-duration]")) updateReviewDuration(event.target);
+    else if(event.target.matches("[data-outline-instruction]")) updateReviewInstruction(event.target);
   });
   root.addEventListener("click",event=>{
     if(!enabled) return;
@@ -398,11 +598,14 @@ export function createSequenceWorkspace(host) {
       if(controller.busy) return;
       labels=null;
       promptCarets.clear();
+      outlineReview=null; planningOutline=false;
       for(const el of chunks.values()) el.querySelector("[data-seq-refine-instruction]").value="";
       Object.assign(state,normalizeSequence(value)); aspectControl.update(state.aspectRatio); refineDrafts.clear(); selection=null; activeTarget=null;
       showNotice("");
       left.querySelector("[data-seq-brief]").value=state.brief;
       left.querySelector("[data-seq-instructions]").value=state.instructions;
+      left.querySelector("[data-seq-outline-instructions]").value=state.outlineInstructions;
+      fit(left.querySelector("[data-seq-outline-instructions]"));
       left.querySelector("[data-seq-default]").value=state.defaultDuration;
       right.querySelector("[data-seq-copy-template]").value=state.copyFormat.template;
       right.querySelector("[data-seq-copy-separator]").value=displaySeparator(state.copyFormat.separator);

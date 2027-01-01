@@ -46,10 +46,16 @@ def localize_neighbor(prompt):
 
 
 def automatic_sequence(state, body):
-    """Keep the original contract for explicit shot lists and small reply budgets."""
+    """Keep the original contract for explicit shot lists and small reply budgets.
+
+    AI-authored directions do not count as manual directions: only a non-empty
+    instruction whose source is manual on every chunk closes the automatic path.
+    """
     budget = body.get("generation_budget")
+    manual_only = all(c["instruction"].strip() and c.get("instructionSource", "manual") == "manual"
+                      for c in state["chunks"])
     return (body["action"] != "refine"
-            and not all(c["instruction"].strip() for c in state["chunks"])
+            and not manual_only
             and (budget is None or isinstance(budget, int) and budget >= 2048))
 
 

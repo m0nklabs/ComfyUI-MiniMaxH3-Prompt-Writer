@@ -59,6 +59,30 @@ export const MAX_CHUNK_DURATION = 15;
 export const MIN_CHUNK_DURATION = 1;
 export const DEFAULT_DURATION_RANGE = Object.freeze({ min: MIN_CHUNK_DURATION, max: MAX_CHUNK_DURATION });
 
+export const OUTLINE_MIN_SCENES = 1;
+export const OUTLINE_MAX_SCENES = 12;
+export const DEFAULT_AUTOMATION = Object.freeze({
+  structure: "keep", count: 4, min: 2, max: 8, durations: false, directions: false,
+});
+export const DEFAULT_OUTLINE_INSTRUCTIONS = `Break the story into a scene sequence for AI prompt writing. Follow the Creative Brief closely and preserve its explicit events and timing. Use the supplied structure, duration and direction controls: fill only the parts the operator enabled, and leave untoggled fields untouched.
+Write each new scene direction in English as a concise, concrete, filmable development for that scene, without adding story, people, consequential props, locations or motivations. Honor kept scenes as fixed evidence and fit new scenes around their actual prompts and directions. Do not include media labels, pixel coordinates or H3 prompt formatting. Return only the JSON outline required by the contract.`;
+
+// Tolerant reader for stored/draft state. The API validates strictly rather than clamping.
+export function normalizeAutomation(value) {
+  const source = value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  const integer = (raw, fallback) => Number.isInteger(raw) && raw >= OUTLINE_MIN_SCENES && raw <= OUTLINE_MAX_SCENES ? raw : fallback;
+  const structure = ["keep", "exact", "range"].includes(source.structure) ? source.structure : DEFAULT_AUTOMATION.structure;
+  const count = integer(source.count, DEFAULT_AUTOMATION.count);
+  let min = integer(source.min, DEFAULT_AUTOMATION.min);
+  let max = integer(source.max, DEFAULT_AUTOMATION.max);
+  if (min > max) { min = DEFAULT_AUTOMATION.min; max = DEFAULT_AUTOMATION.max; }
+  return { structure, count, min, max, durations: source.durations === true, directions: source.directions === true };
+}
+export function normalizeOutlineInstructions(value) {
+  return typeof value === "string" ? value.slice(0, 32000) : DEFAULT_OUTLINE_INSTRUCTIONS;
+}
+export const isKeepChunk = chunk => Boolean(chunk && (chunk.locked || (typeof chunk.prompt === "string" && chunk.prompt.trim())));
+
 export function normalizeDurationRange(value) {
   const integer = (raw, fallback) => Number.isInteger(raw) && raw >= MIN_CHUNK_DURATION && raw <= MAX_CHUNK_DURATION ? raw : fallback;
   const min = integer(value?.min, DEFAULT_DURATION_RANGE.min);
@@ -185,12 +209,12 @@ export function instructionConflicts(instruction, directives = []) {
 }
 
 export function newChunk(seconds = 10, range = DEFAULT_DURATION_RANGE) {
-  return { id: createSessionId(), duration: duration(seconds, range), instruction: "", prompt: "", additions: [], exclusions: [], undo: [], redo: [], directives: [] };
+  return { id: createSessionId(), duration: duration(seconds, range), instruction: "", instructionSource: "manual", prompt: "", additions: [], exclusions: [], undo: [], redo: [], directives: [], locked: false };
 }
 export const INITIAL_SEQUENCE_BRIEF = `An animated character sings while moving naturally through a simple scene.
 Around 6 seconds, the character starts a small dance and keeps singing through the end.`;
 export function newSequence() {
-  return { version: 1, outputFormat: "official", brief: INITIAL_SEQUENCE_BRIEF, instructions: DEFAULT_SEQUENCE_INSTRUCTIONS, defaultDuration: 10, durationRange: { ...DEFAULT_DURATION_RANGE }, aspectRatio: "16:9", first: null, last: null, references: [], chunks: [newChunk()], copyFormat: { format: "prompts", template: "{prompt}", separator: "\n\n" } };
+  return { version: 1, outputFormat: "official", brief: INITIAL_SEQUENCE_BRIEF, instructions: DEFAULT_SEQUENCE_INSTRUCTIONS, outlineInstructions: DEFAULT_OUTLINE_INSTRUCTIONS, automation: { ...DEFAULT_AUTOMATION }, defaultDuration: 10, durationRange: { ...DEFAULT_DURATION_RANGE }, aspectRatio: "16:9", first: null, last: null, references: [], chunks: [newChunk()], copyFormat: { format: "prompts", template: "{prompt}", separator: "\n\n" } };
 }
 export function timeline(state) {
   let start = 0;
@@ -291,14 +315,14 @@ export function reconcileMedia(state, assets) {
   return before !== JSON.stringify([state.first, state.last, state.references, state.chunks.map(c => [c.additions,c.exclusions])]);
 }
 export function sequenceInputs(state) {
-  const {version, brief, instructions, defaultDuration, durationRange, aspectRatio, first, last, references, outputFormat} = state;
+  const {version, brief, instructions, outlineInstructions, automation, defaultDuration, durationRange, aspectRatio, first, last, references, outputFormat} = state;
   const earlier = [];
-  const chunks = state.chunks.map(({id,duration,instruction,prompt,additions,exclusions,attention,directives}) => {
-    const item = {id,duration,instruction,prompt,additions,exclusions,directives:sanitizeChunkDirectives(directives, earlier),...(attention ? {attention} : {})};
+  const chunks = state.chunks.map(({id,duration,instruction,instructionSource,prompt,additions,exclusions,attention,directives,locked}) => {
+    const item = {id,duration,instruction,instructionSource:instructionSource === "outline" ? "outline" : "manual",prompt,additions,exclusions,directives:sanitizeChunkDirectives(directives, earlier),locked:locked === true,...(attention ? {attention} : {})};
     earlier.push(id);
     return item;
   });
-  return {version, brief, instructions, defaultDuration, durationRange:normalizeDurationRange(durationRange), aspectRatio, first, last, references, outputFormat:outputFormat || "official", chunks};
+  return {version, brief, instructions, outlineInstructions:normalizeOutlineInstructions(outlineInstructions), automation:normalizeAutomation(automation), defaultDuration, durationRange:normalizeDurationRange(durationRange), aspectRatio, first, last, references, outputFormat:outputFormat || "official", chunks};
 }
 export function saveSequence(storage, state) { storage?.setItem(SEQUENCE_STORAGE_KEY, JSON.stringify(state)); }
 function normalizeStoredSequence(value, fallback) {
@@ -316,7 +340,9 @@ function normalizeStoredSequence(value, fallback) {
       additions: strings(source.additions), exclusions: strings(source.exclusions),
       undo: Array.isArray(source.undo) ? source.undo.filter(x => typeof x === "string") : [],
       redo: Array.isArray(source.redo) ? source.redo.filter(x => typeof x === "string") : [],
-      directives: sanitizeChunkDirectives(source.directives, earlier) };
+      directives: sanitizeChunkDirectives(source.directives, earlier),
+      instructionSource: source.instructionSource === "outline" ? "outline" : "manual",
+      locked: source.locked === true };
     if (typeof source.attention === "string" && source.attention) chunk.attention = source.attention.slice(0, 8000);
     else delete chunk.attention;
     earlier.push(id);
@@ -324,6 +350,8 @@ function normalizeStoredSequence(value, fallback) {
   });
   return { ...fallback, ...value, version: 1, outputFormat, brief: typeof value.brief === "string" ? value.brief : "",
     instructions: normalizeSequenceInstructions(value.instructions, outputFormat),
+    outlineInstructions: normalizeOutlineInstructions(value.outlineInstructions),
+    automation: normalizeAutomation(value.automation),
     defaultDuration: duration(value.defaultDuration, range), durationRange: range,
     aspectRatio: ["1:1","2:3","3:2","3:4","4:3","9:16","16:9","21:9"].includes(value.aspectRatio) ? value.aspectRatio : fallback.aspectRatio,
     first: typeof value.first === "string" ? value.first : null, last: typeof value.last === "string" ? value.last : null,
