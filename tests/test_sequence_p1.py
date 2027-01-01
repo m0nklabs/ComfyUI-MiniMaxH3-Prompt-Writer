@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from backend.assembly import AssemblyError
+from backend.h3_pipeline import run_h3_pipeline
 from backend.models.contract import ModelError
 from backend.sequence import validate_sequence
 from backend.sequence_continuity import automatic_sequence
@@ -1078,6 +1079,47 @@ class OutlineRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(unloads, [])
         self.assertEqual(helper.releases, ["lease"])
         self.assertFalse(ACTIVE_OPERATIONS)
+
+
+class OutlinePipelineFailureTests(unittest.TestCase):
+    def setUp(self):
+        self.request = outline_request(parse_state())
+        state = validate_sequence(self.request)
+        self.item = assemble_outline(state, self.request)
+
+    def response(self, content, finish_reason):
+        return {
+            "choices": [{"finish_reason": finish_reason, "message": {"role": "assistant", "content": content}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 2},
+        }
+
+    def pipeline(self, response):
+        return run_h3_pipeline(
+            {"family": "external", "capabilities": {}},
+            self.item, SESSION_ID,
+            {"context_tokens": 65536, "max_output_tokens": 2048},
+            complete=lambda **kwargs: response,
+            count_text_tokens=lambda _: 50,
+            is_cancelled=lambda: False,
+            thinking=False, seed=None,
+        )
+
+    def test_incomplete_outline_uses_the_storyboard_error_code(self):
+        with self.assertRaises(ModelError) as error:
+            self.pipeline(self.response('{"scenes":', "length"))
+        self.assertEqual(error.exception.code, "INVALID_SEQUENCE_OUTLINE")
+        self.assertEqual(error.exception.details["stage"], "outline")
+        self.assertEqual(error.exception.details["reason"], "incomplete_response")
+        self.assertEqual(error.exception.details["finish_reason"], "length")
+        self.assertIn("Nothing was applied", str(error.exception))
+
+    def test_empty_outline_uses_the_storyboard_error_code(self):
+        with self.assertRaises(ModelError) as error:
+            self.pipeline(self.response("", "stop"))
+        self.assertEqual(error.exception.code, "INVALID_SEQUENCE_OUTLINE")
+        self.assertEqual(error.exception.details["stage"], "outline")
+        self.assertEqual(error.exception.details["reason"], "empty_output")
+        self.assertIn("Nothing was applied", str(error.exception))
 
 
 if __name__ == "__main__":
