@@ -20,7 +20,8 @@ from .sequence_format import COMPACT_CONTRACT, validate_compact
 from .sequence_directives import (compile_directives, conflict_message, directive_error,
                                   directive_types, instruction_conflicts, validate_chunk_directives)
 from .sequence_outline import (DEFAULT_OUTLINE_INSTRUCTIONS, MAX_SEQUENCE_CHUNKS, effective_max_chunks,
-                               is_keep_chunk, normalize_automation, OUTLINE_INSTRUCTIONS_MAX, target_range)
+                               format_target_segments, is_keep_chunk, normalize_automation, OUTLINE_INSTRUCTIONS_MAX,
+                               target_reachable, target_segments)
 
 START_ANCHOR_EXCERPT_MAX = 1200
 
@@ -198,13 +199,11 @@ def validate_sequence(body: dict) -> dict:
         if planned > max_chunks:
             invalid(f"Storyboard planning can create up to {planned} scenes, above the configured maximum of "
                     f"{max_chunks}. Raise the maximum scenes or lower the storyboard scene count.")
-        target = target_range(state, automation)
-        if target is not None:
-            minimum, maximum = target
-            if automation["totalSeconds"] < minimum or automation["totalSeconds"] > maximum:
-                invalid(f"The total duration target of {automation['totalSeconds']} seconds is not reachable: "
-                        "with the current structure, duration range and fixed KEEP scenes, the storyboard can total "
-                        f"{minimum}–{maximum} seconds. Adjust the target, scene count or duration range.")
+        segments = target_segments(state, automation)
+        if segments is not None and not target_reachable(state, automation):
+            invalid(f"The total duration target of {automation['totalSeconds']} seconds is not reachable: "
+                    "with the current structure, duration range and fixed KEEP scenes, the storyboard can total "
+                    f"{format_target_segments(segments)} seconds. Adjust the target, scene count or duration range.")
     for k in ("thinking", "unload_after"):
         if not isinstance(body.get(k, False), bool):
             invalid(f"{k} must be a boolean.")

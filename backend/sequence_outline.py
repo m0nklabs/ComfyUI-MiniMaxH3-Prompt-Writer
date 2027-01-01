@@ -137,8 +137,8 @@ def default_seconds(state):
     return min(max(10, low), high)
 
 
-def target_range(state, automation=None):
-    """Reachable (minimum, maximum) storyboard total, or None without a target."""
+def target_segments(state, automation=None):
+    """Merged intervals of reachable storyboard totals, or None without a target."""
     automation = automation if automation is not None else _automation(state)
     if automation.get("totalSeconds") is None:
         return None
@@ -156,7 +156,41 @@ def target_range(state, automation=None):
     else:
         new_min = max(0, automation["min"] - keep_count)
         new_max = max(0, automation["max"] - keep_count)
-    return keep_total + new_min * low, keep_total + new_max * high
+    segments = []
+    for count in range(new_min, new_max + 1):
+        minimum = keep_total + count * low
+        maximum = keep_total + count * high
+        if segments and minimum <= segments[-1][1] + 1:
+            segments[-1] = (segments[-1][0], max(segments[-1][1], maximum))
+        else:
+            segments.append((minimum, maximum))
+    return segments
+
+
+def target_range(state, automation=None):
+    """Overall (minimum, maximum) reachable storyboard total, or None without a target."""
+    segments = target_segments(state, automation)
+    if segments is None:
+        return None
+    return segments[0][0], segments[-1][1]
+
+
+def target_reachable(state, automation=None):
+    """True when an allowed integer scene count can hit the exact total target."""
+    segments = target_segments(state, automation)
+    if segments is None:
+        return True
+    settings = automation if automation is not None else _automation(state)
+    target = settings["totalSeconds"]
+    return any(minimum <= target <= maximum for minimum, maximum in segments)
+
+
+def format_target_segments(segments):
+    parts = [str(minimum) if minimum == maximum else f"{_number(minimum)}–{_number(maximum)}"
+             for minimum, maximum in segments]
+    if len(parts) <= 1:
+        return "".join(parts)
+    return ", ".join(parts[:-1]) + " or " + parts[-1]
 
 
 def required_seconds(brief):
@@ -227,19 +261,18 @@ def _check_target(state, automation, chunks):
             keep_count=keep_count,
             maximum=automation["max"],
         )
-    target = target_range(state, automation)
-    if target is not None:
-        minimum, maximum = target
-        if automation["totalSeconds"] < minimum or automation["totalSeconds"] > maximum:
-            _error(
-                "target_unreachable",
-                f"The total duration target of {_number(automation['totalSeconds'])} seconds is not reachable: "
-                "with the current structure, duration range and fixed KEEP scenes, the storyboard can total "
-                f"{_number(minimum)}–{_number(maximum)} seconds. Adjust the target, scene count or duration range.",
-                target_total_seconds=automation["totalSeconds"],
-                minimum_total_seconds=minimum,
-                maximum_total_seconds=maximum,
-            )
+    segments = target_segments(state, automation)
+    if segments is not None and not target_reachable(state, automation):
+        minimum, maximum = segments[0][0], segments[-1][1]
+        _error(
+            "target_unreachable",
+            f"The total duration target of {_number(automation['totalSeconds'])} seconds is not reachable: "
+            "with the current structure, duration range and fixed KEEP scenes, the storyboard can total "
+            f"{format_target_segments(segments)} seconds. Adjust the target, scene count or duration range.",
+            target_total_seconds=automation["totalSeconds"],
+            minimum_total_seconds=minimum,
+            maximum_total_seconds=maximum,
+        )
     return keep_count
 
 

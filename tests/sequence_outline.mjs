@@ -517,15 +517,60 @@ test("outlineTargetRange computes reachable totals for keep, exact and range str
   state.durationRange = { min: 1, max: 15 };
   assert.equal(outlineTargetRange(state, DEFAULT_AUTOMATION), null);
   const base = { ...DEFAULT_AUTOMATION, durations: true, totalSeconds: 30 };
-  assert.deepEqual(outlineTargetRange(state, base), { target: 30, min: 11, max: 25 });
-  assert.deepEqual(outlineTargetRange(state, { ...base, structure: "exact", count: 4 }), { target: 30, min: 12, max: 40 });
-  assert.deepEqual(outlineTargetRange(state, { ...base, structure: "range", min: 3, max: 5 }), { target: 30, min: 11, max: 55 });
+  assert.deepEqual(outlineTargetRange(state, base), { target: 30, min: 11, max: 25, segments: [{ min: 11, max: 25 }], reachable: false });
+  assert.deepEqual(outlineTargetRange(state, { ...base, structure: "exact", count: 4 }), { target: 30, min: 12, max: 40, segments: [{ min: 12, max: 40 }], reachable: true });
+  assert.deepEqual(outlineTargetRange(state, { ...base, structure: "range", min: 3, max: 5 }), { target: 30, min: 11, max: 55, segments: [{ min: 11, max: 55 }], reachable: true });
   state.durationRange = { min: 2, max: 8 };
-  assert.deepEqual(outlineTargetRange(state, base), { target: 30, min: 12, max: 18 });
+  assert.deepEqual(outlineTargetRange(state, base), { target: 30, min: 12, max: 18, segments: [{ min: 12, max: 18 }], reachable: false });
 
   const allKept = fixture();
   allKept.chunks[1].prompt = "Accepted middle prompt";
-  assert.deepEqual(outlineTargetRange(allKept, { ...base, totalSeconds: 15 }), { target: 15, min: 15, max: 15 });
+  assert.deepEqual(outlineTargetRange(allKept, { ...base, totalSeconds: 15 }), { target: 15, min: 15, max: 15, segments: [{ min: 15, max: 15 }], reachable: true });
+});
+
+test("outlineTargetRange and planBlockReason reject gaps between feasible totals", () => {
+  const state = newSequence();
+  state.chunks = [newChunk(10), newChunk(10)];
+  state.durationRange = { min: 10, max: 10 };
+  state.defaultDuration = 10;
+  state.automation = { ...DEFAULT_AUTOMATION, structure: "range", min: 2, max: 3, durations: true, totalSeconds: 25 };
+  assert.deepEqual(outlineTargetRange(state, state.automation), {
+    target: 25, min: 20, max: 30, segments: [{ min: 20, max: 20 }, { min: 30, max: 30 }], reachable: false,
+  });
+  assert.match(planBlockReason(state), /not reachable: .*can total 20 or 30 seconds/);
+  for (const target of [20, 30]) {
+    state.automation = { ...state.automation, totalSeconds: target };
+    assert.equal(outlineTargetRange(state, state.automation).reachable, true);
+    assert.equal(planBlockReason(state), null);
+  }
+
+  const kept = newSequence();
+  kept.chunks = [newChunk(5), newChunk(5)];
+  kept.chunks[0].prompt = "Fixed opening";
+  kept.chunks[1].locked = true;
+  kept.durationRange = { min: 5, max: 10 };
+  kept.defaultDuration = 5;
+  kept.automation = { ...DEFAULT_AUTOMATION, structure: "range", min: 2, max: 3, durations: true, totalSeconds: 12 };
+  assert.deepEqual(outlineTargetRange(kept, kept.automation), {
+    target: 12, min: 10, max: 20, segments: [{ min: 10, max: 10 }, { min: 15, max: 20 }], reachable: false,
+  });
+  assert.match(planBlockReason(kept), /can total 10 or 15–20 seconds/);
+  for (const target of [10, 15, 20]) {
+    kept.automation = { ...kept.automation, totalSeconds: target };
+    assert.equal(outlineTargetRange(kept, kept.automation).reachable, true);
+    assert.equal(planBlockReason(kept), null);
+  }
+
+  const multi = newSequence();
+  multi.chunks = [newChunk(10)];
+  multi.durationRange = { min: 8, max: 10 };
+  multi.defaultDuration = 10;
+  multi.automation = { ...DEFAULT_AUTOMATION, structure: "range", min: 1, max: 3, durations: true, totalSeconds: 12 };
+  assert.deepEqual(outlineTargetRange(multi, multi.automation), {
+    target: 12, min: 8, max: 30,
+    segments: [{ min: 8, max: 10 }, { min: 16, max: 20 }, { min: 24, max: 30 }], reachable: false,
+  });
+  assert.match(planBlockReason(multi), /can total 8–10, 16–20 or 24–30 seconds/);
 });
 
 test("planBlockReason requires AI durations and checks total target reachability", () => {

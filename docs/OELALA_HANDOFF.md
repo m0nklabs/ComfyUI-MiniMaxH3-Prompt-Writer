@@ -48,9 +48,11 @@ Writer's reachability rule for a total target is portable: given fixed KEEP segm
 - `keep`: new segments = non-KEEP segments.
 - `exact`: new segments = max(0, `count` − KEEP count).
 - `range`: new segments = max(0, `min` − KEEP count) through max(0, `max` − KEEP count).
-- `min_total = keep_total + new_min * low`; `max_total = keep_total + new_max * high`.
+- Overall `min_total = keep_total + new_min * low`; `max_total = keep_total + new_max * high`.
 
-Writer's error contract for this rule: `"The total duration target of {T} seconds is not reachable: with the current structure, duration range and fixed KEEP scenes, the storyboard can total {min}–{max} seconds. Adjust the target, scene count or duration range."`
+For `range` structure, reachable totals are the union over every allowed new-scene count `k` in `new_min..new_max` of the whole-second interval `[keep_total + k*low, keep_total + k*high]`. Merge overlapping or adjacent intervals before testing the target: a target inside the overall extrema can still be unreachable when a fixed duration range leaves gaps between scene counts (for example, 2–3 scenes at 10–10 seconds reach only 20 or 30 seconds, never 25). Writer rejects a target unless it lies in one merged interval.
+
+Writer's error contract for this rule: `"The total duration target of {T} seconds is not reachable: with the current structure, duration range and fixed KEEP scenes, the storyboard can total {reachable} seconds. Adjust the target, scene count or duration range."` Here `{reachable}` is the merged reachable set formatted as an interval (`11–25`) or a list (`20 or 30`, `8–10, 16–20 or 24–30`).
 
 ## 3. Automation and outline JSON contract
 

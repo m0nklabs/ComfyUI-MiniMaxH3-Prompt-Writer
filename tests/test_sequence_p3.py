@@ -6,7 +6,8 @@ from backend.assembly import AssemblyError
 from backend.models.contract import ModelError
 from backend.sequence import validate_sequence
 from backend.sequence_outline import (DEFAULT_AUTOMATION, OUTLINE_MAX_TOTAL_SECONDS, assemble_outline,
-                                      normalize_automation, parse_outline, target_range)
+                                      format_target_segments, normalize_automation, parse_outline, target_range,
+                                      target_reachable, target_segments)
 from tests.test_sequence import body
 from tests.test_sequence_p1 import auto, make_state, outline_json, outline_request
 
@@ -106,6 +107,43 @@ class TargetRangeTests(unittest.TestCase):
         state["chunks"][0]["prompt"] = "fixed"
         self.assertEqual(target_range(state, auto(structure="exact", count=2, totalSeconds=20)), (10 + 1, 10 + 15))
 
+    def test_reachable_segments_merge_and_detect_gaps(self):
+        state = make_state(2, default_duration=10, duration_range={"min": 10, "max": 10},
+                           automation_value=auto(structure="range", min=2, max=3, durations=True, totalSeconds=25))
+        set_durations(state, [10, 10])
+        automation = auto(structure="range", min=2, max=3, durations=True, totalSeconds=25)
+        self.assertEqual(target_segments(state, automation), [(20, 20), (30, 30)])
+        self.assertEqual(target_range(state, automation), (20, 30))
+        self.assertEqual(format_target_segments(target_segments(state, automation)), "20 or 30")
+        self.assertFalse(target_reachable(state, automation))
+        for target in (20, 30):
+            self.assertTrue(target_reachable(
+                state, auto(structure="range", min=2, max=3, durations=True, totalSeconds=target)))
+
+        contiguous = make_state(2, default_duration=3, duration_range={"min": 2, "max": 4},
+                                automation_value=auto(structure="range", min=1, max=3, durations=True, totalSeconds=6))
+        set_durations(contiguous, [3, 3])
+        self.assertEqual(target_segments(contiguous), [(2, 12)])
+        self.assertEqual(format_target_segments(target_segments(contiguous)), "2–12")
+
+    def test_gap_targets_with_keep_scenes_and_multiple_gaps(self):
+        kept = make_state(2, default_duration=5, duration_range={"min": 5, "max": 10},
+                          automation_value=auto(structure="range", min=2, max=3, durations=True, totalSeconds=12))
+        set_durations(kept, [5, 5])
+        kept["chunks"][0]["prompt"] = "fixed one"
+        kept["chunks"][1]["locked"] = True
+        self.assertEqual(target_segments(kept), [(10, 10), (15, 20)])
+        self.assertEqual(format_target_segments(target_segments(kept)), "10 or 15–20")
+        self.assertFalse(target_reachable(kept))
+
+        multi = make_state(1, default_duration=10, duration_range={"min": 8, "max": 10},
+                           automation_value=auto(structure="range", min=1, max=3, durations=True, totalSeconds=12))
+        set_durations(multi, [10])
+        self.assertEqual(target_segments(multi), [(8, 10), (16, 20), (24, 30)])
+        self.assertEqual(format_target_segments(target_segments(multi)), "8–10, 16–20 or 24–30")
+        self.assertEqual(target_range(multi), (8, 30))
+        self.assertFalse(target_reachable(multi))
+
 
 class OutlineGuardTests(unittest.TestCase):
     def test_outline_total_target_requires_durations(self):
@@ -158,6 +196,30 @@ class OutlineGuardTests(unittest.TestCase):
         for value in (7, 11):
             state["automation"] = auto(structure="exact", count=3, totalSeconds=value)
             validate_sequence(outline_request(state))
+
+    def test_outline_gap_targets_are_rejected_with_feasible_totals(self):
+        state = make_state(2, default_duration=10, duration_range={"min": 10, "max": 10},
+                           automation_value=auto(structure="range", min=2, max=3, durations=True, totalSeconds=25))
+        set_durations(state, [10, 10])
+        with self.assertRaises(AssemblyError) as error:
+            validate_sequence(outline_request(state))
+        self.assertEqual(error.exception.code, "INVALID_SEQUENCE")
+        self.assertEqual(error.exception.message,
+                         "The total duration target of 25 seconds is not reachable: with the current structure, "
+                         "duration range and fixed KEEP scenes, the storyboard can total 20 or 30 seconds. "
+                         "Adjust the target, scene count or duration range.")
+        for target in (20, 30):
+            state["automation"] = auto(structure="range", min=2, max=3, durations=True, totalSeconds=target)
+            validate_sequence(outline_request(state))
+
+        kept = make_state(2, default_duration=5, duration_range={"min": 5, "max": 10},
+                          automation_value=auto(structure="range", min=2, max=3, durations=True, totalSeconds=12))
+        set_durations(kept, [5, 5])
+        kept["chunks"][0]["prompt"] = "fixed one"
+        kept["chunks"][1]["locked"] = True
+        with self.assertRaises(AssemblyError) as error:
+            validate_sequence(outline_request(kept))
+        self.assertIn("can total 10 or 15–20 seconds", error.exception.message)
 
     def test_outline_keep_count_precedes_reachability(self):
         state = set_durations(make_state(2, default_duration=3, duration_range={"min": 2, "max": 4},
@@ -272,6 +334,23 @@ class AssembleTargetTests(unittest.TestCase):
         self.assertEqual(failure.details["minimum_total_seconds"], 2)
         self.assertEqual(failure.details["maximum_total_seconds"], 30)
 
+    def test_assembled_gap_target_fails_with_feasible_totals(self):
+        state = make_state(2, default_duration=10, duration_range={"min": 10, "max": 10},
+                           automation_value=auto(structure="range", min=2, max=3, durations=True, totalSeconds=25))
+        set_durations(state, [10, 10])
+        with self.assertRaises(ModelError) as error:
+            assemble_outline(state, outline_request(state))
+        failure = error.exception
+        self.assertEqual(failure.code, "INVALID_SEQUENCE_OUTLINE")
+        self.assertEqual(failure.details["reason"], "target_unreachable")
+        self.assertEqual(failure.details["target_total_seconds"], 25)
+        self.assertEqual(failure.details["minimum_total_seconds"], 20)
+        self.assertEqual(failure.details["maximum_total_seconds"], 30)
+        self.assertEqual(failure.message,
+                         "The total duration target of 25 seconds is not reachable: with the current structure, "
+                         "duration range and fixed KEEP scenes, the storyboard can total 20 or 30 seconds. "
+                         "Adjust the target, scene count or duration range." + SUFFIX)
+
     def test_assembled_target_requires_durations(self):
         state = make_state(2, automation_value=auto(structure="exact", count=2, durations=False,
                                                     directions=True, totalSeconds=20))
@@ -362,6 +441,15 @@ class ParseTargetTests(unittest.TestCase):
         with self.assertRaises(ModelError) as error:
             parse_outline("not json", state)
         self.assertEqual(error.exception.details["reason"], "total_duration_requires_durations")
+
+    def test_parse_gap_target_fails_before_reading_the_payload(self):
+        state = make_state(2, default_duration=10, duration_range={"min": 10, "max": 10},
+                           automation_value=auto(structure="range", min=2, max=3, durations=True, totalSeconds=25))
+        set_durations(state, [10, 10])
+        with self.assertRaises(ModelError) as error:
+            parse_outline(outline_json({"scenes": []}), state)
+        self.assertEqual(error.exception.details["reason"], "target_unreachable")
+        self.assertIn("can total 20 or 30 seconds", error.exception.message)
 
     def test_parse_does_not_mutate_state_with_a_target(self):
         state = self.parse_state(15)

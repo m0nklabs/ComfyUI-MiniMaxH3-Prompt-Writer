@@ -31,13 +31,20 @@ export function planBlockReason(state) {
     return `Storyboard planning can create up to ${planned} scenes, above the configured maximum of ${limit}. Raise the maximum scenes or lower the storyboard scene count.`;
   }
   const target = outlineTargetRange(state, automation);
-  if (target && (target.target < target.min || target.target > target.max)) {
-    return `The total duration target of ${target.target} seconds is not reachable: with the current structure, duration range and fixed KEEP scenes, the storyboard can total ${target.min}–${target.max} seconds. Adjust the target, scene count or duration range.`;
+  if (target && !target.reachable) {
+    return `The total duration target of ${target.target} seconds is not reachable: with the current structure, duration range and fixed KEEP scenes, the storyboard can total ${formatTargetSegments(target.segments)} seconds. Adjust the target, scene count or duration range.`;
   }
   return null;
 }
 
-// Reachable total-duration range for the current chunks, KEEP scenes and duration range.
+function formatTargetSegments(segments) {
+  const parts = segments.map(segment => segment.min === segment.max ? String(segment.min) : `${segment.min}–${segment.max}`);
+  if (parts.length <= 1) return parts.join("");
+  return `${parts.slice(0, -1).join(", ")} or ${parts.at(-1)}`;
+}
+
+// Reachable total-duration set for the current chunks, KEEP scenes and duration range.
+// Range structure allows each new-scene count; only totals inside a merged interval are reachable.
 export function outlineTargetRange(state, automation) {
   const settings = normalizeAutomation(automation ?? state?.automation);
   if (settings.totalSeconds === null) return null;
@@ -55,7 +62,23 @@ export function outlineTargetRange(state, automation) {
     newMin = Math.max(0, settings.min - keepCount);
     newMax = Math.max(0, settings.max - keepCount);
   }
-  return { target: settings.totalSeconds, min: keepTotal + newMin * range.min, max: keepTotal + newMax * range.max };
+  const segments = [];
+  for (let count = newMin; count <= newMax; count++) {
+    const low = keepTotal + count * range.min;
+    const high = keepTotal + count * range.max;
+    const last = segments.at(-1);
+    if (last && low <= last.max + 1) last.max = Math.max(last.max, high);
+    else segments.push({ min: low, max: high });
+  }
+  const min = segments[0]?.min ?? keepTotal;
+  const max = segments.at(-1)?.max ?? keepTotal;
+  return {
+    target: settings.totalSeconds,
+    min,
+    max,
+    segments,
+    reachable: segments.some(segment => settings.totalSeconds >= segment.min && settings.totalSeconds <= segment.max),
+  };
 }
 
 // Ephemeral review model: the operator may edit new scenes before an explicit Apply.
