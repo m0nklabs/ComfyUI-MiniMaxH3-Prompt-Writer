@@ -174,11 +174,14 @@ test("provenance source follows prompt replacement and undo/redo", () => {
   revisePrompt(chunk, "undo");
   assert.equal(chunk.prompt, "AI one");
   assert.equal(chunk.promptSource, "ai");
+  assert.equal(chunk.promptLocked, false);
   assert.deepEqual(chunk.redo, ["manual second"]);
   revisePrompt(chunk, "redo");
   assert.equal(chunk.prompt, "manual second");
   assert.equal(chunk.promptSource, "manual");
+  assert.equal(chunk.promptLocked, true);
   replacePrompt(chunk, "AI three");
+  assert.equal(chunk.promptLocked, false);
   assert.deepEqual(chunk.redo, []);
   assert.deepEqual(chunk.redoSource, []);
   const normalized = normalizeSequence({

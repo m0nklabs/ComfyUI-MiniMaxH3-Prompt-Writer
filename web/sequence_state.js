@@ -385,6 +385,7 @@ export function revisePrompt(chunk, direction) {
   (chunk[opposite] ||= []).push(chunk.prompt);
   chunk.prompt = source.pop();
   chunk.promptSource = sources.length && sources.pop() === "ai" ? "ai" : "manual";
+  chunk.promptLocked = chunk.promptSource === "manual" && chunk.prompt.trim() !== "";
   delete chunk.attention;
 }
 export function removeReference(state, chunk, id) {
