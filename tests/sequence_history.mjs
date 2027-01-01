@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { currentWork, mediaRefs, newBook, snapshot, fromSnapshot, matchingEntries, recordSequenceRun, clone, RECENT_LIMIT } from "../web/writer_book.js";
+import { currentWork, mediaRefs, newBook, snapshot, fromSnapshot, matchingEntries, recordSequenceRun, clone, withoutPlanPreview, RECENT_LIMIT } from "../web/writer_book.js";
 import { frameLabel, workContents } from "../web/book_ui.js";
 import { newSequence, addChunk } from "../web/sequence_state.js";
 import { createSequenceController } from "../web/sequence_controller.js";
@@ -32,6 +32,7 @@ function sequenceFixture() {
   seq.outputFormat = "compact";
   seq.defaultDuration = 8;
   seq.aspectRatio = "9:16";
+  seq.maxChunks = 37;
   seq.first = "asset-first";
   seq.last = "asset-last";
   seq.references = ["asset-ref-1", "asset-ref-2"];
@@ -40,15 +41,29 @@ function sequenceFixture() {
   seq.chunks[0].prompt = "Opening prompt text";
   seq.chunks[0].locked = true;
   seq.chunks[0].instructionSource = "outline";
+  seq.chunks[0].instructionLocked = true;
   seq.chunks[0].additions = ["asset-add"];
   seq.chunks[0].exclusions = ["asset-ref-1"];
   seq.chunks[0].undo = ["older opening"];
   seq.chunks[0].redo = ["newer opening"];
+  seq.chunks[0].undoSource = ["manual"];
+  seq.chunks[0].redoSource = ["ai"];
   seq.chunks[1].duration = 9;
   seq.chunks[1].instruction = "Dance at the fountain";
   seq.chunks[1].prompt = "Fountain prompt text";
   seq.chunks[1].locked = false;
   seq.chunks[1].instructionSource = "manual";
+  seq.chunks[1].instructionLocked = false;
+  seq.chunks[1].promptSource = "ai";
+  seq.chunks[1].promptLocked = true;
+  seq.chunks[1].directives = [
+    { type:"frame_anchor", role:"first", asset:"asset-first" },
+    { type:"camera" },
+  ];
+  seq.planPreview = [
+    { chunkId:seq.chunks[0].id, progression:"Sky lanterns rise; PLANPREVIEWPROGRESSION", ending:"Settle above the square; PLANPREVIEWENDING" },
+    { chunkId:seq.chunks[1].id, progression:"Fountain spray widens.", ending:"Fountain settles." },
+  ];
   // Fields added by parallel Sequence work must survive through the generic clone.
   seq.directives = { global:["keep the rhythm"] };
   seq.chunks[0].directives = ["hold the framing"];
@@ -189,7 +204,55 @@ test("P1 outline settings, locks and provenance survive Save work, History resto
   assert.equal(recentStored.sequence.outlineInstructions, seq.outlineInstructions);
   assert.deepEqual(recentStored.sequence.chunks.map(c => [c.locked, c.instructionSource]), [[true,"outline"],[false,"manual"]]);
   assert.deepEqual(matchingEntries(b, "recent", "LANTERN CHOREOGRAPHY").map(e => e.id), [recent.id]);
-  assert.deepEqual(fromSnapshot(b, recentStored, uid).sequence, clone(work.sequence));
+  assert.equal(recentStored.sequence.planPreview, null);
+  assert.deepEqual(fromSnapshot(b, recentStored, uid).sequence, withoutPlanPreview(clone(work)).sequence);
+});
+
+test("P2 fields survive Save work and History restore; plan preview stays out of automatic Recent", () => {
+  const { b, work, seq } = sequenceFixture();
+  const saved = snapshot(work, { uid, name:"P2 saved" });
+  const stored = JSON.parse(JSON.stringify(saved));
+  const restored = fromSnapshot(b, stored, uid);
+  assert.equal(restored.sequence.maxChunks, 37);
+  assert.deepEqual(restored.sequence.planPreview, seq.planPreview);
+  assert.deepEqual(restored.sequence.chunks.map(c => [c.instructionLocked, c.promptSource, c.promptLocked]),
+    [[true, "manual", false], [false, "ai", true]]);
+  assert.deepEqual(restored.sequence.chunks[0].directives, ["hold the framing"]);
+  assert.deepEqual(restored.sequence.chunks[1].directives,
+    [{ type:"frame_anchor", role:"first", asset:"asset-first" }, { type:"camera" }]);
+  assert.deepEqual(restored.sequence.chunks[0].undoSource, ["manual"]);
+  assert.deepEqual(restored.sequence.chunks[0].redoSource, ["ai"]);
+
+  // Mutating the restored copy never mutates the snapshot.
+  restored.sequence.maxChunks = 50;
+  restored.sequence.planPreview[0].progression = "edited";
+  restored.sequence.chunks[1].promptLocked = false;
+  restored.sequence.chunks[1].directives[0].asset = "changed";
+  restored.sequence.chunks[0].undoSource.push("changed");
+  assert.equal(saved.sequence.maxChunks, 37);
+  assert.equal(saved.sequence.planPreview[0].progression, seq.planPreview[0].progression);
+  assert.equal(saved.sequence.chunks[1].promptLocked, true);
+  assert.equal(saved.sequence.chunks[1].directives[0].asset, "asset-first");
+  assert.deepEqual(saved.sequence.chunks[0].undoSource, ["manual"]);
+
+  b.saved = [saved];
+  // Search matches plan preview progression and ending text, never chunk ids.
+  assert.deepEqual(matchingEntries(b, "saved", "planpreviewprogression").map(e => e.id), [saved.id]);
+  assert.deepEqual(matchingEntries(b, "saved", "planpreviewending").map(e => e.id), [saved.id]);
+  assert.deepEqual(matchingEntries(b, "saved", seq.chunks[0].id), []);
+
+  const recent = recordSequenceRun(b, work, { uid, status:"complete" });
+  const recentStored = JSON.parse(JSON.stringify(recent));
+  assert.equal(recentStored.sequence.maxChunks, 37);
+  assert.equal(recentStored.sequence.planPreview, null);
+  assert.deepEqual(work.sequence.planPreview, seq.planPreview);
+  assert.deepEqual(recentStored.sequence.chunks.map(c => [c.instructionLocked, c.promptSource, c.promptLocked]),
+    [[true, "manual", false], [false, "ai", true]]);
+  assert.deepEqual(recentStored.sequence.chunks[1].directives,
+    [{ type:"frame_anchor", role:"first", asset:"asset-first" }, { type:"camera" }]);
+  assert.deepEqual(recentStored.sequence.chunks[0].undoSource, ["manual"]);
+  assert.deepEqual(recentStored.sequence.chunks[0].redoSource, ["ai"]);
+  assert.deepEqual(matchingEntries(b, "recent", "planpreviewending").map(e => e.id), []);
 });
 
 test("sequence work summarizes chunks, prompts and files for History", () => {
@@ -215,7 +278,9 @@ test("completed sequence runs add exactly one Recent entry; other terminal state
   assert.equal(b.recent[0], first);
   assert.equal(first.type, "sequence");
   assert.equal(first.name, work.name);
-  assert.deepEqual(first.sequence, work.sequence);
+  assert.equal(first.sequence.planPreview, null);
+  assert.ok(Array.isArray(work.sequence.planPreview));
+  assert.deepEqual(first.sequence, withoutPlanPreview(work).sequence);
   assert.deepEqual(first.media, clone(work.media));
   assert.equal(first.brief, work.sequence.brief);
   assert.equal(run("complete").type, "sequence");

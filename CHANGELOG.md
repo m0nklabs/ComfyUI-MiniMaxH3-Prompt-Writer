@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.0 - 2027-01-01
+
+### Sequence
+
+- Added per-scene first and last frame anchors (`frame_anchor` directives with a role and asset): choose ready images per chunk without replacing the global First/Last roles. Effective conditioning, the media snapshot image check, mode/alignment validation, planner directives and writer instructions include scene frames; global frames keep precedence at sequence boundaries and conflicting scene anchors are cleared with a notice. Text-only start anchors remain the default, and media-free text drafts omit frame-anchor bindings.
+- Added a read-only **Plan preview** that shows the planner's progression and ending allocation for each requested scene before and after prompts are written. It is cleared when the next non-outline generation starts. Automatic tab state and History Recent entries never keep it; only explicit Save work and text drafts do.
+- Added timeline controls to move scenes up/down, duplicate a scene, set all durations, clamp durations to the active range, and scale durations to a target total. Added a configurable maximum scene count (default 24, hard cap 100) enforced by the UI, drafts and backend; storyboard planning and Apply respect it.
+- Added AI/manual provenance badges for directions and prompts plus per-field locks. A non-empty manual edit marks that field manually and locks it; the lock controls toggle it explicitly. Generate/Regenerate/Refine never overwrite locked prompts: sequence-wide actions skip them with a warning, and the backend filters them or rejects explicit locked targets. A locked non-empty direction counts as KEEP for storyboard planning.
+- Storyboard review and Apply now warn about and clear boundary scene frame anchors shadowed by the global First/Last roles, and storyboard hints describe the expanded KEEP rule. Field locks and provenance are preserved by Apply and regeneration.
+- Drafts, Save work and History preserve the maximum scene count, field locks and prompt provenance; Save work and text drafts also preserve the plan preview, and History search includes plan-preview text from saved work. Save text draft still lists detached media names, including scene frame anchors, for reattachment.
+
 ## 0.6.0 - 2027-01-01
 
 ### Sequence

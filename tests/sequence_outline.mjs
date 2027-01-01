@@ -84,6 +84,26 @@ test("Plan blocker reports all-off and excess KEEP counts", () => {
   assert.equal(planBlockReason(state), null);
   state.automation = { ...DEFAULT_AUTOMATION, directions: true };
   assert.equal(planBlockReason(state), null);
+  state.maxChunks = 2;
+  state.automation = { ...DEFAULT_AUTOMATION, structure: "exact", count: 3 };
+  assert.match(planBlockReason(state), /up to 3 scenes, above the configured maximum of 2/);
+  assert.equal(state.maxChunks, 2);
+});
+
+test("Apply refuses a storyboard above the configured scene maximum", () => {
+  const state = fixture();
+  state.maxChunks = 2;
+  state.automation = { ...DEFAULT_AUTOMATION, structure: "exact", count: 3 };
+  const before = snapshot(state);
+  assert.throws(() => applyOutlineReview(state, {
+    automation: state.automation,
+    scenes: [
+      { keep: true, keepId: "a", duration: 6, instruction: "" },
+      { keep: false, duration: 5, instruction: "" },
+      { keep: true, keepId: "c", duration: 4, instruction: "" },
+    ],
+  }), /above the configured maximum of 2/);
+  assert.equal(JSON.stringify(state), JSON.stringify(before));
 });
 
 test("reviewFromOutline resolves KEEP display and keeps operator edits ephemeral", () => {
@@ -411,4 +431,61 @@ test("Apply resolves untoggled Keep-slot durations from current chunks unless ed
   timed.chunks[1].duration = 6;
   applyOutlineReview(timed, timedReview);
   assert.equal(timed.chunks[1].duration, 6);
+});
+
+test("Apply clears boundary frame anchors shadowed by global First/Last and reports it", () => {
+  const state = fixture();
+  state.automation = { ...DEFAULT_AUTOMATION, structure: "keep", durations: false, directions: false };
+  state.first = "global-first";
+  state.last = "global-last";
+  state.chunks[0].directives = [
+    { type: "frame_anchor", role: "first", asset: "scene-first" },
+    { type: "start_anchor", target: "b" },
+  ];
+  state.chunks[2].directives = [
+    { type: "frame_anchor", role: "last", asset: "scene-last" },
+    { type: "camera" },
+  ];
+  state.planPreview = [{ chunkId: "a", progression: "walk", ending: "stop" }];
+  const review = {
+    automation: state.automation,
+    scenes: [
+      { keep: true, keepId: "a", duration: 6, instruction: "Accepted direction" },
+      { keep: false, duration: 5, instruction: "" },
+      { keep: true, keepId: "c", duration: 4, instruction: "" },
+    ],
+  };
+  const warning = reviewWarning(state, review);
+  assert.deepEqual(warning.clearedFrames, [
+    { chunkId: "a", role: "first" },
+    { chunkId: "c", role: "last" },
+  ]);
+  assert.match(warning.message, /2 scene frame anchors will be cleared/);
+  const applied = applyOutlineReview(state, review);
+  assert.deepEqual(applied, {
+    count: 3,
+    droppedIds: ["b"],
+    clearedAnchors: ["a"],
+    clearedFrames: [
+      { chunkId: "a", role: "first" },
+      { chunkId: "c", role: "last" },
+    ],
+  });
+  assert.deepEqual(state.chunks[0].directives, []);
+  assert.deepEqual(state.chunks[2].directives, [{ type: "camera" }]);
+  assert.equal(state.planPreview, null);
+  assert.equal(state.chunks[1].instructionLocked, false);
+
+  const manual = fixture();
+  manual.automation = { ...DEFAULT_AUTOMATION, structure: "keep", durations: false, directions: true };
+  applyOutlineReview(manual, {
+    automation: manual.automation,
+    scenes: [
+      { keep: true, keepId: "a" },
+      { keep: false, duration: 5, instruction: "Manual operator direction" },
+      { keep: true, keepId: "c" },
+    ],
+  });
+  assert.equal(manual.chunks[1].instructionSource, "manual");
+  assert.equal(manual.chunks[1].instructionLocked, true);
 });

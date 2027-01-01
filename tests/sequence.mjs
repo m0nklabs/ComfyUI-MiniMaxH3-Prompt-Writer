@@ -168,6 +168,7 @@ test("real DOM Add/Delete, shell sync and repeated workspace switches preserve D
   assert.equal(root.querySelector("dialog"),null);assert.equal(root.querySelector("[data-seq-prompt]"),oldEditor);
   const escapeKey=new window.KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true});oldEditor.dispatchEvent(escapeKey);assert.equal(workspace.reader,false);assert.equal(escapeKey.defaultPrevented,true);
 
+  click(`[data-chunk="${first.id}"] [data-seq-field-lock="prompt"]`);
   click('[data-seq-action="refine-open"]');input('[data-seq-refine-instruction]',"Slow down");workspace.refresh();
   assert.equal(root.querySelector('[data-seq-refine-instruction]').value,"Slow down");assert.equal(root.querySelector('[data-seq-refine]').hidden,false);
   click('[data-seq-action="instructions"]');assert.equal(root.querySelector('[data-seq-instructions-panel]').hidden,false);
@@ -375,6 +376,9 @@ test("primary CTA fills missing prompts then regenerates all current inputs whil
   assert.equal(requests[0].action,"missing");assert.equal(state.chunks[0].prompt,"manual original");
   assert.equal(cta.textContent,"Regenerate sequence");assert.equal(cta.disabled,false);assert.equal(root.querySelector('[data-seq-action="all"]'),null);
   input(editor,"manual before all");state.brief="current brief";state.instructions="current instructions";state.aspectRatio="9:16";state.first="a";state.chunks[0].instruction="current direction";state.chunks[1].additions=["b"];
+  assert.equal(state.chunks[0].promptLocked,true);
+  click(`[data-chunk="${state.chunks[0].id}"] [data-seq-field-lock="prompt"]`);
+  assert.equal(state.chunks[0].promptLocked,false);
   const originals=state.chunks.map(c=>c.prompt);click('[data-seq-generate]');await flush();
   assert.equal(requests[1].action,"all");assert.equal(requests[1].sequence.chunks[0].prompt,"manual before all");
   assert.equal(requests[1].sequence.chunks[0].instruction,"current direction");assert.equal(requests[1].sequence.first,"a");
@@ -486,6 +490,8 @@ test("visible working results, warning recovery, Reader and Copy remain coherent
   input(second.querySelector('[data-seq-prompt]'),'my corrected prompt');
   assert.equal(second.querySelector('[data-seq-attention]').hidden,true);
   assert.equal(w.state.chunks[1].attention,undefined);
+  second.querySelector('[data-seq-field-lock="prompt"]').click();
+  assert.equal(w.state.chunks[1].promptLocked,false);
   done=deferred();
   const next=w.controller.start('refine',w.state.chunks[1].id,'Keep this wording');await flush();
   assert.equal(payload.sequence.chunks[1].prompt,'my corrected prompt');
@@ -634,6 +640,10 @@ test("Sequence overlay and editor share shaping at every interface scale",async(
   const shared=css.match(/:is\(\.h3ps-sequence-prompt,\.h3ps-sequence-highlights,\.h3ps-sequence-reader-text\)\{([^}]+)\}/)[1];
   for(const rule of ['font-kerning:none','font-variant-ligatures:none','letter-spacing:0','word-spacing:0','font-weight:400','text-rendering:geometricPrecision'])assert.ok(shared.includes(rule),rule);
   assert.match(css,/\.h3ps-sequence-chunk\{position:relative;z-index:0;/);
+  for(const selector of [".h3ps-sequence-plan",".h3ps-sequence-provenance",".h3ps-sequence-field-lock",".h3ps-sequence-scene-tools",".h3ps-sequence-frame-controls"]) assert.ok(css.includes(selector),selector);
+  const p2=css.slice(css.indexOf("/* P2"));
+  assert.doesNotMatch(p2,/#[0-9a-f]{3,8}\b|\b(?:white|black)(?=\s*[;,)])/i);
+  for(const declaration of p2.matchAll(/font-size\s*:\s*([^;}]*)/g)) assert.match(declaration[1].trim(),/var\(--h3ps-(?:font|toast-font|interface-scale)|^[-+]?\d*\.?\d+(?:em|rem|%)$/);
 });
 
 test("native highlight ranges keep one mirror text run and release obsolete ranges",async()=>{
@@ -728,7 +738,7 @@ test("duration range defaults clamp chunks and defaultDuration while duration() 
 });
 
 test("scene directives validate the catalog and reach sequenceInputs without history",()=>{
-  assert.deepEqual(DIRECTIVE_TYPES,["start_anchor","camera","shots","dialogue","music","text","end_hold"]);
+  assert.deepEqual(DIRECTIVE_TYPES,["start_anchor","frame_anchor","camera","shots","dialogue","music","text","end_hold"]);
   assert.doesNotThrow(()=>validateChunkDirectives([{type:"camera"},{type:"shots"},{type:"dialogue"},{type:"music"},{type:"text"},{type:"end_hold"},{type:"start_anchor",target:"a"}],["a","b"]));
   for(const bad of [
     [{type:"frame_anchor"}], [{type:"camera",target:"a"}], [{type:"camera"},{type:"camera"}],
@@ -938,6 +948,10 @@ test("scene directive controls stay disabled while the controller is busy",async
   assert.equal(workspace.controller.busy,true);
   assert.ok([...root.querySelectorAll("[data-seq-directive]")].every(box=>box.disabled));
   assert.ok([...root.querySelectorAll("[data-seq-directive-anchor]")].every(select=>select.disabled));
+  assert.ok([...root.querySelectorAll("[data-seq-field-lock],[data-seq-action='move-up'],[data-seq-action='move-down'],[data-seq-action='duplicate'],[data-seq-frame-controls] [data-seq-action='select-media']")].every(button=>button.disabled));
+  assert.equal(root.querySelector('[data-seq-action="set-all-durations"]').disabled,true);
+  assert.equal(root.querySelector('[data-seq-action="clamp-durations"]').disabled,true);
+  assert.equal(root.querySelector('[data-seq-action="scale-durations"]').disabled,true);
   const camera=secondChunk.querySelector('[data-seq-directive="camera"]');
   camera.checked=true; camera.dispatchEvent(new window.Event("change",{bubbles:true}));
   assert.deepEqual(workspace.state.chunks[1].directives,[]);
@@ -948,6 +962,11 @@ test("scene directive controls stay disabled while the controller is busy",async
   assert.equal(root.querySelectorAll("[data-chunk]")[0].querySelector('[data-seq-directive="camera"]').disabled,false);
   assert.equal(root.querySelectorAll("[data-chunk]")[1].querySelector('[data-seq-directive="camera"]').disabled,false);
   assert.equal(root.querySelectorAll("[data-chunk]")[1].querySelector("[data-seq-directive-anchor]").disabled,false);
+  assert.equal(root.querySelectorAll("[data-chunk]")[1].querySelector('[data-seq-field-lock="prompt"]').disabled,false);
+  assert.ok([...root.querySelectorAll('[data-seq-frame-controls] [data-seq-action="select-media"]')].every(button=>!button.disabled));
+  assert.equal(root.querySelectorAll("[data-chunk]")[0].querySelector('[data-seq-action="move-up"]').disabled,true);
+  assert.equal(root.querySelectorAll("[data-chunk]")[1].querySelector('[data-seq-action="move-up"]').disabled,false);
+  assert.equal(root.querySelector('[data-seq-action="set-all-durations"]').disabled,false);
   await window.happyDOM.close();
 });
 
@@ -1012,6 +1031,7 @@ test("a normalized Sequence draft loads its range and directives into the editor
 test("planOutline uses the outline action, streams mapped phases and never settles or mutates state",async()=>{
   const state=newSequence();addChunk(state);state.chunks[0].prompt="existing";
   state.outlineInstructions="Custom outline instructions";
+  state.planPreview=[{chunkId:state.chunks[0].id,progression:"plan p",ending:"plan e"}];
   state.automation={...DEFAULT_AUTOMATION,structure:"exact",count:3,durations:true};
   const before=JSON.stringify(state),done=deferred();
   let payload,emit,runs=0;const phases=[],errors=[],settled=[],busy=[];
@@ -1041,6 +1061,7 @@ test("planOutline uses the outline action, streams mapped phases and never settl
   assert.deepEqual(phases,["Preparing…","Planning storyboard…","Checking…"]);
   assert.deepEqual(errors,[]);assert.deepEqual(settled,[]);assert.deepEqual(busy,[true,false]);
   assert.equal(JSON.stringify(state),before);
+  assert.deepEqual(state.planPreview,[{chunkId:state.chunks[0].id,progression:"plan p",ending:"plan e"}]);
 });
 
 test("planOutline failures report errors, cancellation stays quiet and the busy guard is shared with start",async()=>{
@@ -1269,7 +1290,10 @@ test("storyboard review shows KEEP badges, clamps new durations, warns and Apply
   assert.equal(JSON.stringify(state),before);
   // Planning and review edits stay ephemeral until the explicit Apply.
   assert.equal(loadSequence(window.localStorage).chunks.length,1);
+  state.planPreview=[{chunkId:c.id,progression:"plan",ending:"end"}];
   click('[data-seq-action="outline-apply"]');
+  assert.equal(state.planPreview,null);
+  assert.equal(loadSequence(window.localStorage).planPreview,null);
   assert.equal(review.hidden,true);
   assert.equal(review.querySelectorAll("[data-outline-scene]").length,0);
   assert.equal(state.chunks.length,4);
@@ -1635,5 +1659,579 @@ test("ephemeral outline review clears on draft load and when Sequence is deactiv
   assert.equal(review.querySelectorAll("[data-outline-scene]").length,0);
   assert.equal(root.querySelector("[data-outline-status]").textContent,"");
   assert.deepEqual(errors,[]);
+  await window.happyDOM.close();
+});
+
+test("scene frame anchors assign ready images, reject invalid media and respect global boundaries", async () => {
+  const {window,root,workspace,click,errors}=await sequenceFixture(), s=workspace.state;
+  addChunk(s); addChunk(s); workspace.refresh();
+  const [a,b,c]=s.chunks;
+  assert.equal(root.querySelectorAll('[data-seq-directive="frame_anchor"]').length,0);
+  assert.ok(root.querySelectorAll("[data-seq-directive]").length>0);
+  assert.ok([...root.querySelectorAll("[data-seq-directive]")].every(box=>box.dataset.seqDirective!=="frame_anchor"));
+  const middle=root.querySelector(`[data-chunk="${b.id}"]`);
+  middle.querySelector('[data-key="scene-first"] [data-seq-action="select-media"]').click();
+  click('[data-asset-id="a"]');
+  middle.querySelector('[data-key="scene-last"] [data-seq-action="select-media"]').click();
+  click('[data-asset-id="b"]');
+  assert.deepEqual(b.directives,[{type:"frame_anchor",role:"first",asset:"a"},{type:"frame_anchor",role:"last",asset:"b"}]);
+  assert.equal(loadSequence(window.localStorage).chunks[1].directives.length,2);
+  assert.match(middle.querySelector(".h3ps-sequence-conditioning").textContent,/Scene first frame · <Picture 1>/);
+  assert.match(middle.querySelector(".h3ps-sequence-conditioning").textContent,/Scene last frame · <Picture 2>/);
+  middle.querySelector('[data-key="scene-first"] [data-seq-action="remove-media"]').click();
+  assert.deepEqual(b.directives,[{type:"frame_anchor",role:"last",asset:"b"}]);
+  const before=structuredClone(b.directives);
+  middle.querySelector('[data-key="scene-first"] [data-seq-action="select-media"]').click();
+  click('[data-asset-id="v"]');
+  assert.match(errors.at(-1),/Choose a ready image/);
+  middle.querySelector('[data-key="scene-first"] [data-seq-action="select-media"]').click();
+  click('[data-asset-id="n"]');
+  assert.match(errors.at(-1),/Choose a ready image/);
+  const drop=new window.Event("drop",{bubbles:true}); drop.dataTransfer={getData:()=>"missing"};
+  middle.querySelector('[data-key="scene-first"]').dispatchEvent(drop);
+  assert.match(errors.at(-1),/Choose a ready image/);
+  assert.deepEqual(b.directives,before);
+  const first=root.querySelector(`[data-chunk="${a.id}"]`);
+  first.querySelector('[data-key="scene-first"] [data-seq-action="select-media"]').click();
+  click('[data-asset-id="a"]');
+  assert.deepEqual(a.directives,[{type:"frame_anchor",role:"first",asset:"a"}]);
+  click('[data-seq-global-media] [data-key="first"] [data-seq-action="select-media"]');
+  click('[data-asset-id="b"]');
+  assert.equal(s.first,"b");
+  assert.deepEqual(a.directives,[]);
+  const notice=root.querySelector("[data-seq-notice]");
+  assert.equal(notice.hidden,false);
+  assert.match(notice.textContent,/global First frame/);
+  assert.match(notice.textContent,/cleared 1 scene frame anchor/);
+  assert.equal(loadSequence(window.localStorage).chunks[0].directives.length,0);
+  const firstAgain=root.querySelector(`[data-chunk="${a.id}"] [data-key="scene-first"] [data-seq-action="select-media"]`);
+  assert.equal(firstAgain.disabled,true);
+  assert.match(firstAgain.title,/global First frame takes precedence/i);
+  assert.equal(root.querySelector(`[data-chunk="${b.id}"] [data-key="scene-first"] [data-seq-action="select-media"]`).disabled,false);
+  const last=root.querySelector(`[data-chunk="${c.id}"]`);
+  last.querySelector('[data-key="scene-last"] [data-seq-action="select-media"]').click();
+  click('[data-asset-id="a"]');
+  assert.deepEqual(c.directives,[{type:"frame_anchor",role:"last",asset:"a"}]);
+  click('[data-seq-global-media] [data-key="last"] [data-seq-action="select-media"]');
+  click('[data-asset-id="b"]');
+  assert.equal(s.last,"b");
+  assert.deepEqual(c.directives,[]);
+  assert.match(root.querySelector("[data-seq-notice]").textContent,/global Last frame/);
+  assert.match(root.querySelector("[data-seq-notice]").textContent,/cleared 1 scene frame anchor/);
+  const cSelect=root.querySelector(`[data-chunk="${c.id}"] [data-key="scene-last"] [data-seq-action="select-media"]`);
+  assert.equal(cSelect.disabled,true);
+  assert.match(cSelect.title,/global Last frame takes precedence/i);
+  assert.match(root.querySelector('[data-media-role="first"]').textContent,/First frame/);
+  assert.match(root.querySelector('[data-media-role="last"]').textContent,/Last frame/);
+  assert.deepEqual(errors.filter(message=>!/Choose a ready image/.test(message)),[]);
+  await window.happyDOM.close();
+});
+
+test("scene frame anchors preserve an existing start anchor", async () => {
+  const {window,root,workspace,click,errors}=await sequenceFixture(), s=workspace.state;
+  addChunk(s); workspace.refresh();
+  const [a,b]=s.chunks;
+  b.directives=[{type:"start_anchor",target:a.id}];
+  workspace.refresh();
+  const middle=root.querySelector(`[data-chunk="${b.id}"]`);
+  middle.querySelector('[data-key="scene-first"] [data-seq-action="select-media"]').click();
+  click('[data-asset-id="a"]');
+  assert.deepEqual(b.directives,[
+    {type:"start_anchor",target:a.id},
+    {type:"frame_anchor",role:"first",asset:"a"},
+  ]);
+  assert.equal(middle.querySelector('[data-seq-directive="start_anchor"]').checked,true);
+  middle.querySelector('[data-key="scene-last"] [data-seq-action="select-media"]').click();
+  click('[data-asset-id="b"]');
+  assert.deepEqual(b.directives,[
+    {type:"start_anchor",target:a.id},
+    {type:"frame_anchor",role:"first",asset:"a"},
+    {type:"frame_anchor",role:"last",asset:"b"},
+  ]);
+  assert.deepEqual(errors,[]);
+  await window.happyDOM.close();
+});
+
+test("clearing prompts resets history provenance stacks before a later reload", async () => {
+  const {window,root,workspace,input}=await sequenceFixture(), s=workspace.state, c=s.chunks[0];
+  c.prompt="old prompt"; c.promptSource="ai";
+  c.undo=["older prompt"]; c.undoSource=["ai"];
+  c.redo=["redo prompt"]; c.redoSource=["manual"];
+  workspace.refresh();
+  const clear=window.document.createElement("button");
+  clear.dataset.clearPrompts=""; root.append(clear); clear.click();
+  assert.equal(c.prompt,""); assert.equal(c.promptSource,"manual"); assert.equal(c.promptLocked,false);
+  assert.deepEqual([c.undo,c.undoSource,c.redo,c.redoSource],[[],[],[],[]]);
+  input(root.querySelector(`[data-chunk="${c.id}"] [data-seq-prompt]`),"manual after clear");
+  replacePrompt(c,"AI after clear");
+  const reloaded=loadSequence({getItem:()=>JSON.stringify(s)}).chunks[0];
+  assert.deepEqual(reloaded.undo,["manual after clear"]);
+  assert.deepEqual(reloaded.undoSource,["manual"]);
+  revisePrompt(reloaded,"undo");
+  assert.equal(reloaded.prompt,"manual after clear");
+  assert.equal(reloaded.promptSource,"manual");
+  assert.equal(reloaded.promptLocked,true);
+  await window.happyDOM.close();
+});
+
+test("plan controller events map snake-case steps, filter malformed entries and leave prompts alone", async () => {
+  const state=newSequence(); addChunk(state); state.chunks.forEach((c,i)=>{c.prompt=`keep ${i}`;});
+  const pending=deferred(); let payload,emit; const changes=[], errors=[];
+  const controller=createSequenceController({state,snapshot:()=>({}),prepare:async()=>true,cancel:async()=>{},
+    changed:()=>changes.push(JSON.stringify(state.planPreview)),
+    run:(p,cb)=>{payload=p;emit=cb;return pending.promise;},error:e=>errors.push(e)});
+  const operation=controller.start("all"); await Promise.resolve();
+  emit({type:"plan",operation_id:payload.operation_id,steps:[{chunk_id:state.chunks[0].id,chunk_index:0,progression:"Walks",ending:"Stops"},{chunk_id:state.chunks[1].id,chunk_index:1,progression:"Turns",ending:"Smiles"}]});
+  assert.deepEqual(state.planPreview,[{chunkId:state.chunks[0].id,progression:"Walks",ending:"Stops"},{chunkId:state.chunks[1].id,progression:"Turns",ending:"Smiles"}]);
+  assert.ok(changes.length>=1);
+  assert.equal(state.chunks[0].prompt,"keep 0"); assert.equal(state.chunks[1].prompt,"keep 1");
+  emit({type:"plan",operation_id:payload.operation_id,steps:[{chunk_id:state.chunks[1].id,progression:"Only",ending:"One"},"junk",{chunk_id:"missing",progression:"x",ending:"y"},{chunk_id:state.chunks[0].id,progression:"",ending:"z"}]});
+  assert.deepEqual(state.planPreview,[{chunkId:state.chunks[1].id,progression:"Only",ending:"One"}]);
+  assert.equal(state.chunks[0].prompt,"keep 0");
+  emit({type:"chunk",operation_id:payload.operation_id,chunk_id:state.chunks[0].id,prompt:"new 0"});
+  emit({type:"chunk",operation_id:payload.operation_id,chunk_id:state.chunks[1].id,prompt:"new 1"});
+  pending.resolve(); await operation;
+  assert.equal(state.chunks[0].prompt,"new 0"); assert.equal(controller.busy,false);
+  assert.deepEqual(state.planPreview,[{chunkId:state.chunks[1].id,progression:"Only",ending:"One"}]);
+  assert.deepEqual(errors,[]);
+});
+
+test("empty-prompt completion records AI provenance and remains unlocked", async () => {
+  const state=newSequence(); const chunk=state.chunks[0];
+  chunk.prompt=""; chunk.promptSource="manual"; chunk.promptLocked=false;
+  const controller=createSequenceController({state,snapshot:()=>({}),prepare:async()=>true,cancel:async()=>{},
+    run:async(payload,emit)=>{emit({type:"chunk",operation_id:payload.operation_id,chunk_id:chunk.id,prompt:"AI done"});}});
+  await controller.start("generate",chunk.id);
+  assert.equal(chunk.prompt,"AI done");
+  assert.equal(chunk.promptSource,"ai");
+  assert.equal(chunk.promptLocked,false);
+});
+
+test("workspace shows a read-only plan preview, reflects scene order and clears when generation starts", async () => {
+  const {window,root,workspace,click,flush}=await sequenceFixture();
+  const s=workspace.state; addChunk(s);
+  const [a,b]=s.chunks;
+  workspace.refresh();
+  assert.equal(root.querySelector("[data-seq-plan]").hidden,true);
+  s.planPreview=[{chunkId:a.id,progression:"Walks in",ending:"Sits down"},{chunkId:b.id,progression:"Turns",ending:"Leaves"}];
+  workspace.refresh();
+  const panel=root.querySelector("[data-seq-plan]");
+  assert.equal(panel.hidden,false);
+  assert.equal(panel.getAttribute("aria-label"),"Read-only plan preview");
+  assert.equal(panel.querySelectorAll("input,textarea,select,[contenteditable]").length,0);
+  assert.match(panel.textContent,/Read-only/);
+  assert.match(panel.textContent,/ephemeral/i);
+  const items=[...panel.querySelectorAll("[data-plan-chunk]")];
+  assert.equal(items.length,2);
+  assert.match(items[0].textContent,/Scene 1 · 0–10s/);
+  assert.match(items[0].textContent,/Progression: Walks in/);
+  assert.match(items[0].textContent,/Ending: Sits down/);
+  assert.match(items[1].textContent,/Scene 2 · 10–20s/);
+  s.chunks[0].prompt="written"; s.chunks[1].prompt="also written"; workspace.refresh();
+  const panelAfter=root.querySelector("[data-seq-plan]");
+  assert.equal(panelAfter.hidden,false);
+  assert.equal(panelAfter.querySelectorAll("li").length,2);
+  root.querySelector(`[data-chunk="${b.id}"] [data-seq-action="move-up"]`).click();
+  assert.deepEqual(s.chunks.map(chunk=>chunk.id),[b.id,a.id]);
+  const moved=[...root.querySelector("[data-seq-plan]").querySelectorAll("[data-plan-chunk]")];
+  assert.equal(moved[0].dataset.planChunk,b.id);
+  assert.match(moved[0].textContent,/Scene 1 · 0–10s/);
+  assert.match(moved[1].textContent,/Scene 2 · 10–20s/);
+  click('[data-seq-generate]'); await flush();
+  assert.equal(s.planPreview,null);
+  assert.equal(root.querySelector("[data-seq-plan]").hidden,true);
+  assert.equal(root.querySelector("[data-seq-plan]").querySelectorAll("li").length,0);
+  assert.equal(loadSequence(window.localStorage).planPreview,null);
+  await window.happyDOM.close();
+});
+
+test("opening saved work keeps its plan preview live while automatic persistence drops it", async () => {
+  const {window,root,workspace}=await sequenceFixture();
+  const saved=structuredClone(workspace.state);
+  saved.planPreview=[{chunkId:saved.chunks[0].id,progression:"Saved progression",ending:"Saved ending"}];
+  workspace.loadDraft(saved);
+  assert.deepEqual(workspace.state.planPreview,saved.planPreview);
+  assert.equal(root.querySelector("[data-seq-plan]").hidden,false);
+  assert.match(root.querySelector("[data-seq-plan]").textContent,/Saved progression/);
+  assert.equal(loadSequence(window.localStorage).planPreview,null);
+  await window.happyDOM.close();
+});
+
+test("provenance badges and field locks follow manual edits, AI sources, blank fields and busy state", async () => {
+  const pending=deferred(); let payload,send;
+  const {window,root,workspace,click,input,errors,flush}=await sequenceFixture({run:(p,emit)=>{payload=p;send=emit;return pending.promise;},cancel:async()=>{}});
+  const s=workspace.state; addChunk(s); const [a,b]=s.chunks;
+  s.chunks[0].instruction="outline direction"; s.chunks[0].instructionSource="outline";
+  s.chunks[0].prompt="ai prompt"; s.chunks[0].promptSource="ai";
+  workspace.refresh();
+  const first=root.querySelector(`[data-chunk="${a.id}"]`);
+  assert.equal(first.querySelector('[data-seq-source="instruction"]').textContent,"AI");
+  assert.equal(first.querySelector('[data-seq-source="prompt"]').textContent,"AI");
+  assert.equal(root.querySelector(`[data-chunk="${b.id}"] [data-seq-source="instruction"]`).textContent,"Manual");
+  let lock=first.querySelector('[data-seq-field-lock="prompt"]');
+  assert.equal(lock.getAttribute("aria-pressed"),"false");
+  assert.match(lock.title,/AI/); assert.match(lock.title,/overwrite/); assert.match(lock.title,/lock/i);
+  assert.ok(lock.getAttribute("aria-label"));
+  lock.click();
+  assert.equal(s.chunks[0].promptLocked,true);
+  assert.equal(lock.getAttribute("aria-pressed"),"true");
+  assert.equal(loadSequence(window.localStorage).chunks[0].promptLocked,true);
+  lock.click(); assert.equal(s.chunks[0].promptLocked,false);
+  const dirLock=first.querySelector('[data-seq-field-lock="instruction"]');
+  dirLock.click(); assert.equal(s.chunks[0].instructionLocked,true);
+  dirLock.click(); assert.equal(s.chunks[0].instructionLocked,false);
+  const second=root.querySelector(`[data-chunk="${b.id}"]`);
+  assert.equal(second.querySelector('[data-seq-field-lock="prompt"]').disabled,true);
+  assert.equal(second.querySelector('[data-seq-field-lock="instruction"]').disabled,true);
+  const dirField=first.querySelector("[data-seq-instruction]");
+  input(dirField,"Manual direction");
+  assert.equal(s.chunks[0].instructionSource,"manual");
+  assert.equal(s.chunks[0].instructionLocked,true);
+  assert.equal(first.querySelector('[data-seq-source="instruction"]').textContent,"Manual");
+  assert.equal(first.querySelector('[data-seq-field-lock="instruction"]').getAttribute("aria-pressed"),"true");
+  input(dirField,"");
+  assert.equal(s.chunks[0].instructionLocked,false);
+  assert.equal(first.querySelector('[data-seq-field-lock="instruction"]').disabled,true);
+  const promptField=first.querySelector("[data-seq-prompt]");
+  input(promptField,"Manual prompt");
+  assert.equal(s.chunks[0].promptSource,"manual");
+  assert.equal(s.chunks[0].promptLocked,true);
+  assert.equal(first.querySelector('[data-seq-source="prompt"]').textContent,"Manual");
+  input(promptField,"");
+  assert.equal(s.chunks[0].promptLocked,false);
+  assert.equal(first.querySelector('[data-seq-field-lock="prompt"]').disabled,true);
+  input(promptField,"Busy prompt");
+  root.querySelector(`[data-chunk="${a.id}"] [data-seq-field-lock="prompt"]`).click();
+  assert.equal(s.chunks[0].promptLocked,false);
+  const operation=workspace.controller.start("all"); await flush();
+  assert.equal(workspace.controller.busy,true);
+  const busyChunk=root.querySelector(`[data-chunk="${a.id}"]`);
+  assert.equal(busyChunk.querySelector('[data-seq-field-lock="prompt"]').disabled,true);
+  assert.equal(busyChunk.querySelector('[data-seq-action="generate"]').disabled,true);
+  const before=structuredClone(s.chunks[0]);
+  busyChunk.querySelector('[data-seq-field-lock="prompt"]').click();
+  assert.deepEqual(s.chunks[0],before);
+  send({type:"chunk",operation_id:payload.operation_id,chunk_id:a.id,prompt:"AI busy"});
+  send({type:"chunk",operation_id:payload.operation_id,chunk_id:b.id,prompt:"AI second"});
+  pending.resolve(); await operation;
+  assert.equal(s.chunks[0].prompt,"AI busy");
+  assert.equal(s.chunks[0].promptSource,"ai");
+  assert.equal(s.chunks[0].promptLocked,false);
+  assert.deepEqual(errors,[]);
+  await window.happyDOM.close();
+});
+
+test("locked prompts block per-chunk Generate and Refine and controller skips them with warnings", async () => {
+  const {window,root,workspace,click}=await sequenceFixture();
+  const s=workspace.state; addChunk(s); const [a,b]=s.chunks;
+  s.chunks[0].prompt="locked prompt"; s.chunks[0].promptSource="manual"; s.chunks[0].promptLocked=true;
+  s.chunks[1].prompt="free prompt"; s.chunks[1].promptSource="ai"; s.chunks[1].promptLocked=false;
+  workspace.refresh();
+  const locked=root.querySelector(`[data-chunk="${a.id}"]`), free=root.querySelector(`[data-chunk="${b.id}"]`);
+  assert.equal(locked.querySelector('[data-seq-action="generate"]').disabled,true);
+  assert.equal(locked.querySelector('[data-seq-action="refine-open"]').disabled,true);
+  assert.equal(locked.querySelector('[data-seq-action="refine"]').disabled,true);
+  assert.match(locked.querySelector('[data-seq-action="generate"]').title,/locked/i);
+  assert.match(locked.querySelector('[data-seq-action="refine-open"]').title,/locked/i);
+  assert.match(locked.querySelector('[data-seq-action="refine"]').title,/locked/i);
+  assert.equal(free.querySelector('[data-seq-action="generate"]').disabled,false);
+  assert.equal(free.querySelector('[data-seq-action="refine-open"]').disabled,false);
+  assert.equal(locked.querySelector("[data-seq-lock]").disabled,false);
+  locked.querySelector('[data-seq-action="generate"]').click();
+  assert.equal(workspace.controller.busy,false);
+  locked.querySelector('[data-seq-field-lock="prompt"]').click();
+  assert.equal(s.chunks[0].promptLocked,false);
+  assert.equal(root.querySelector(`[data-chunk="${a.id}"] [data-seq-action="generate"]`).disabled,false);
+  assert.equal(root.querySelector(`[data-chunk="${a.id}"] [data-seq-action="refine-open"]`).disabled,false);
+  await window.happyDOM.close();
+  const state=newSequence(); addChunk(state);
+  const [x,y]=state.chunks;
+  x.prompt="fixed prompt"; x.promptSource="manual"; x.promptLocked=true;
+  y.prompt=""; y.promptLocked=false;
+  const requests=[], errors=[];
+  const controller=createSequenceController({state,snapshot:()=>({}),prepare:async()=>true,cancel:async()=>{},error:e=>errors.push(e),
+    run:async(p,cb)=>{requests.push(p);for(const c of p.sequence.chunks)cb({type:"chunk",operation_id:p.operation_id,chunk_id:c.id,prompt:"AI "+c.id});}});
+  await controller.start("generate",x.id);
+  await controller.start("refine",x.id,"change");
+  assert.equal(requests.length,0);
+  assert.equal(errors.length,2);
+  assert.ok(errors.every(e=>e.severity==="warning"));
+  assert.match(errors[0].message,/locked prompt/i); assert.match(errors[0].message,/unlock/i);
+  await controller.start("all");
+  assert.equal(requests.length,1);
+  assert.equal(requests[0].action,"all"); assert.equal(requests[0].chunk_id,null);
+  assert.equal(errors.length,3);
+  assert.equal(errors[2].severity,"warning");
+  assert.match(errors[2].message,/1 locked prompt was skipped/);
+  assert.match(errors[2].message,/Unlock it to regenerate/);
+  assert.equal(x.prompt,"fixed prompt"); assert.equal(x.promptLocked,true);
+  assert.equal(y.prompt,"AI "+y.id);
+  const state2=newSequence(); const only=state2.chunks[0];
+  only.prompt="locked prompt"; only.promptLocked=true; only.attention="needs review";
+  const runs=[], warnings=[];
+  const quiet=createSequenceController({state:state2,snapshot:()=>({}),prepare:async()=>true,cancel:async()=>{},error:e=>warnings.push(e),run:async()=>{runs.push(1);}});
+  await quiet.start("missing");
+  assert.equal(runs.length,0);
+  assert.equal(warnings.length,1);
+  assert.equal(warnings[0].severity,"warning");
+  assert.match(warnings[0].message,/1 locked prompt was skipped/);
+  await quiet.start("all");
+  assert.equal(runs.length,0);
+  assert.equal(warnings.length,2);
+  assert.match(warnings[1].message,/1 locked prompt was skipped/);
+});
+
+test("locked retained prompts with missing media tags stop all and missing runs", async () => {
+  for (const action of ["all","missing"]) {
+    const state=newSequence(); addChunk(state);
+    const [free,locked]=state.chunks;
+    free.prompt=""; free.promptSource="manual"; free.promptLocked=false;
+    locked.prompt="<Missing Picture 2> stays"; locked.promptSource="manual"; locked.promptLocked=true;
+    if (action==="missing") locked.attention="needs review";
+    const errors=[], requests=[];
+    const controller=createSequenceController({state,snapshot:()=>({}),prepare:async()=>true,cancel:async()=>{},error:e=>errors.push(e),
+      run:async p=>{requests.push(p);}});
+    await controller.start(action);
+    assert.equal(requests.length,0,action);
+    assert.match(errors.at(-1).message,/Chunk 2 has missing media tags/,action);
+    assert.equal(errors.at(-1).severity,undefined);
+    assert.equal(locked.prompt,"<Missing Picture 2> stays");
+  }
+});
+
+test("scene reorder controls move scenes, preserve content and report cleared anchors", async () => {
+  const {window,root,workspace,click,errors}=await sequenceFixture();
+  const s=workspace.state; addChunk(s); addChunk(s);
+  const [a,b,c]=s.chunks;
+  a.prompt="Prompt A"; c.prompt="Prompt C"; c.instruction="Direction C"; c.additions=["v"]; c.exclusions=["a"]; c.directives=[{type:"camera"}];
+  b.directives=[{type:"start_anchor",target:a.id},{type:"frame_anchor",role:"first",asset:"a"}];
+  s.first="a";
+  workspace.refresh();
+  const order=()=>[...root.querySelectorAll("[data-chunk]")].map(el=>el.dataset.chunk);
+  assert.deepEqual(order(),[a.id,b.id,c.id]);
+  assert.equal(root.querySelector(`[data-chunk="${a.id}"] [data-seq-action="move-up"]`).disabled,true);
+  assert.equal(root.querySelector(`[data-chunk="${c.id}"] [data-seq-action="move-down"]`).disabled,true);
+  root.querySelector(`[data-chunk="${b.id}"] [data-seq-action="move-up"]`).click();
+  assert.deepEqual(s.chunks.map(chunk=>chunk.id),[b.id,a.id,c.id]);
+  assert.deepEqual(b.directives,[]);
+  assert.deepEqual(order(),[b.id,a.id,c.id]);
+  assert.equal(a.prompt,"Prompt A"); assert.equal(c.prompt,"Prompt C"); assert.equal(c.instruction,"Direction C"); assert.deepEqual(c.additions,["v"]); assert.deepEqual(c.exclusions,["a"]); assert.deepEqual(c.directives,[{type:"camera"}]);
+  const notice=root.querySelector("[data-seq-notice]");
+  assert.equal(notice.hidden,false);
+  assert.match(notice.textContent,/start-anchor/);
+  assert.match(notice.textContent,/scene frame anchor/);
+  assert.deepEqual(loadSequence(window.localStorage).chunks.map(chunk=>chunk.id),[b.id,a.id,c.id]);
+  root.querySelector(`[data-chunk="${b.id}"] [data-seq-action="move-down"]`).click();
+  assert.deepEqual(s.chunks.map(chunk=>chunk.id),[a.id,b.id,c.id]);
+  assert.deepEqual(order(),[a.id,b.id,c.id]);
+  assert.deepEqual(errors,[]);
+  await window.happyDOM.close();
+});
+
+test("duplicate scene inserts a full copy after its source and respects the scene limit", async () => {
+  const {window,root,workspace,click,errors}=await sequenceFixture();
+  const s=workspace.state; addChunk(s);
+  const [a,b]=s.chunks;
+  a.instruction="Direction A"; a.instructionSource="outline"; a.instructionLocked=true;
+  a.prompt="Prompt A"; a.promptSource="ai"; a.promptLocked=true; a.locked=true;
+  a.additions=["v"]; a.exclusions=["a"];
+  a.directives=[{type:"frame_anchor",role:"first",asset:"a"},{type:"camera"}];
+  a.undo=["old"]; a.undoSource=["manual"]; a.redo=["new"]; a.redoSource=["ai"]; a.attention="fix";
+  workspace.refresh();
+  root.querySelector(`[data-chunk="${a.id}"] [data-seq-action="duplicate"]`).click();
+  assert.equal(s.chunks.length,3);
+  const copy=s.chunks[1];
+  assert.notEqual(copy.id,a.id); assert.equal(s.chunks[0],a); assert.equal(s.chunks[2],b);
+  assert.equal(copy.instruction,"Direction A"); assert.equal(copy.instructionSource,"outline"); assert.equal(copy.instructionLocked,true);
+  assert.equal(copy.prompt,"Prompt A"); assert.equal(copy.promptSource,"ai"); assert.equal(copy.promptLocked,true); assert.equal(copy.locked,true);
+  assert.deepEqual(copy.additions,["v"]); assert.deepEqual(copy.exclusions,["a"]); assert.deepEqual(copy.directives,[{type:"frame_anchor",role:"first",asset:"a"},{type:"camera"}]);
+  assert.deepEqual(copy.undo,[]); assert.deepEqual(copy.redo,[]); assert.equal(copy.attention,"fix");
+  assert.equal(root.querySelector(`[data-chunk="${copy.id}"] [data-seq-attention]`).hidden,false);
+  assert.match(root.querySelector(`[data-chunk="${copy.id}"] [data-seq-help]`).textContent,/fix/);
+  assert.deepEqual([...root.querySelectorAll("[data-chunk]")].map(el=>el.dataset.chunk),s.chunks.map(c=>c.id));
+  assert.deepEqual(loadSequence(window.localStorage).chunks.map(c=>c.id),s.chunks.map(c=>c.id));
+  s.maxChunks=3; workspace.refresh();
+  const addButton=root.querySelector('[data-seq-action="add"]');
+  const duplicateButton=root.querySelector(`[data-chunk="${a.id}"] [data-seq-action="duplicate"]`);
+  assert.equal(addButton.disabled,true); assert.equal(duplicateButton.disabled,true);
+  assert.match(addButton.title,/Scene limit of 3 reached/);
+  assert.match(duplicateButton.title,/Scene limit of 3 reached/);
+  click('[data-seq-action="add"]');
+  assert.equal(s.chunks.length,3);
+  duplicateButton.disabled=false; duplicateButton.click();
+  assert.match(errors.at(-1),/Scene limit of 3 reached/);
+  assert.equal(s.chunks.length,3);
+  addButton.disabled=false; addButton.click();
+  assert.match(errors.at(-1),/Scene limit of 3 reached/);
+  assert.equal(s.chunks.length,3);
+  s.maxChunks=4; workspace.refresh();
+  assert.equal(root.querySelector('[data-seq-action="add"]').disabled,false);
+  assert.equal(root.querySelector(`[data-chunk="${a.id}"] [data-seq-action="duplicate"]`).disabled,false);
+  assert.equal(errors.length,2);
+  await window.happyDOM.close();
+});
+
+test("duplicating a prompt that needs attention keeps it queued for missing retries", async () => {
+  const {window,root,workspace,click,flush,requests}=await sequenceFixture({run:async(p,emit)=>{
+    requests.push(p);
+    for(const c of p.sequence.chunks.filter(c=>p.action==="all"||(p.action==="missing"&&(!c.prompt.trim()||c.attention))||c.id===p.chunk_id))
+      emit({type:"chunk",operation_id:p.operation_id,chunk_id:c.id,prompt:"AI "+c.id});
+  }});
+  const s=workspace.state; addChunk(s);
+  const [a,b]=s.chunks;
+  a.prompt="needs a retry"; a.promptSource="ai"; a.attention="fix"; b.prompt="";
+  workspace.refresh();
+  click(`[data-chunk="${a.id}"] [data-seq-action="duplicate"]`);
+  const copy=s.chunks[1];
+  assert.equal(copy.attention,"fix");
+  click('[data-seq-generate]'); await flush();
+  assert.equal(requests.at(-1).action,"missing");
+  assert.equal(a.prompt,"AI "+a.id);
+  assert.equal(copy.prompt,"AI "+copy.id);
+  assert.equal("attention" in copy,false);
+  assert.equal(root.querySelector(`[data-chunk="${copy.id}"] [data-seq-attention]`).hidden,true);
+  await window.happyDOM.close();
+});
+
+test("bulk duration controls set, clamp and scale scenes with clear errors", async () => {
+  const {window,root,workspace,click,errors}=await sequenceFixture();
+  const s=workspace.state; addChunk(s); addChunk(s);
+  assert.equal(root.querySelector("[data-seq-set-all]").getAttribute("aria-label"),"Seconds for every scene");
+  assert.equal(root.querySelector("[data-seq-scale-total]").getAttribute("aria-label"),"Total seconds for all scenes");
+  const setValue=(selector,value)=>{root.querySelector(selector).value=String(value);};
+  setValue("[data-seq-set-all]",9);
+  click('[data-seq-action="set-all-durations"]');
+  assert.deepEqual(s.chunks.map(chunk=>chunk.duration),[9,9,9]);
+  assert.equal(root.querySelector("[data-seq-set-all]").value,"9");
+  assert.deepEqual(loadSequence(window.localStorage).chunks.map(chunk=>chunk.duration),[9,9,9]);
+  setValue("[data-seq-set-all]",20);
+  click('[data-seq-action="set-all-durations"]');
+  assert.deepEqual(s.chunks.map(chunk=>chunk.duration),[15,15,15]);
+  assert.equal(root.querySelector("[data-seq-set-all]").value,"15");
+  setValue("[data-seq-set-all]","abc");
+  click('[data-seq-action="set-all-durations"]');
+  assert.match(errors.at(-1),/whole number/);
+  assert.deepEqual(s.chunks.map(chunk=>chunk.duration),[15,15,15]);
+  s.durationRange={min:2,max:9};
+  s.chunks[0].duration=1; s.chunks[1].duration=20; s.chunks[2].duration=5;
+  workspace.refresh();
+  assert.equal(root.querySelector("[data-seq-set-all]").min,"2"); assert.equal(root.querySelector("[data-seq-set-all]").max,"9");
+  click('[data-seq-action="clamp-durations"]');
+  assert.deepEqual(s.chunks.map(chunk=>chunk.duration),[2,9,5]);
+  assert.deepEqual(loadSequence(window.localStorage).chunks.map(chunk=>chunk.duration),[2,9,5]);
+  s.chunks.forEach(chunk=>{chunk.duration=5;});
+  workspace.refresh();
+  assert.equal(root.querySelector("[data-seq-scale-total]").min,"6");
+  assert.equal(root.querySelector("[data-seq-scale-total]").max,"27");
+  setValue("[data-seq-scale-total]",10);
+  click('[data-seq-action="scale-durations"]');
+  assert.deepEqual(s.chunks.map(chunk=>chunk.duration),[4,3,3]);
+  assert.deepEqual(loadSequence(window.localStorage).chunks.map(chunk=>chunk.duration),[4,3,3]);
+  setValue("[data-seq-scale-total]",5);
+  click('[data-seq-action="scale-durations"]');
+  assert.match(errors.at(-1),/Total duration must be between 6 and 27 seconds for 3 scenes/);
+  assert.deepEqual(s.chunks.map(chunk=>chunk.duration),[4,3,3]);
+  setValue("[data-seq-scale-total]","x");
+  click('[data-seq-action="scale-durations"]');
+  assert.match(errors.at(-1),/whole total duration/);
+  assert.deepEqual(s.chunks.map(chunk=>chunk.duration),[4,3,3]);
+  await window.happyDOM.close();
+});
+
+test("maximum scenes control validates 1..100, respects the current count and gates Add and Duplicate", async () => {
+  const {window,root,workspace,click,errors}=await sequenceFixture();
+  const s=workspace.state; addChunk(s); addChunk(s);
+  workspace.refresh();
+  const field=root.querySelector("[data-seq-max-chunks]");
+  assert.equal(field.getAttribute("aria-label"),"Maximum scenes");
+  assert.equal(field.min,"1"); assert.equal(field.max,"100");
+  assert.equal(s.maxChunks,24); assert.equal(field.value,"24");
+  const changeField=(value,type)=>{field.value=String(value);field.dispatchEvent(new window.Event(type,{bubbles:true}));};
+  changeField("10","input");
+  assert.equal(s.maxChunks,10); assert.equal(loadSequence(window.localStorage).maxChunks,10);
+  changeField("2","change");
+  assert.match(errors.at(-1),/Maximum scenes cannot be lower than the current 3 scenes/);
+  assert.equal(s.maxChunks,10); assert.equal(field.value,"10");
+  changeField("0","change");
+  assert.match(errors.at(-1),/whole number between 1 and 100/);
+  assert.equal(field.value,"10");
+  changeField("101","change");
+  assert.match(errors.at(-1),/whole number between 1 and 100/);
+  assert.equal(s.maxChunks,10); assert.equal(field.value,"10");
+  changeField("abc","change");
+  assert.match(errors.at(-1),/whole number between 1 and 100/);
+  assert.equal(field.value,"10");
+  changeField("5","input");
+  assert.equal(s.maxChunks,5);
+  assert.equal(loadSequence(window.localStorage).maxChunks,5);
+  click('[data-seq-action="add"]'); click('[data-seq-action="add"]');
+  assert.equal(s.chunks.length,5);
+  const addButton=root.querySelector('[data-seq-action="add"]');
+  assert.equal(addButton.disabled,true);
+  assert.match(addButton.title,/Scene limit of 5 reached/);
+  const dupButton=root.querySelector(`[data-chunk="${s.chunks[0].id}"] [data-seq-action="duplicate"]`);
+  assert.equal(dupButton.disabled,true);
+  assert.match(dupButton.title,/Scene limit of 5 reached/);
+  changeField("6","input");
+  assert.equal(s.maxChunks,6);
+  assert.equal(root.querySelector('[data-seq-action="add"]').disabled,false);
+  assert.equal(root.querySelector(`[data-chunk="${s.chunks[0].id}"] [data-seq-action="duplicate"]`).disabled,false);
+  await window.happyDOM.close();
+});
+
+test("sequence requests carry maxChunks and field provenance while plan preview stays local", async () => {
+  const {window,root,workspace,click,requests,flush}=await sequenceFixture();
+  const s=workspace.state; addChunk(s);
+  s.maxChunks=7;
+  s.chunks[0].instruction="Outline direction"; s.chunks[0].instructionSource="outline"; s.chunks[0].instructionLocked=true;
+  s.chunks[0].prompt="Locked prompt"; s.chunks[0].promptSource="manual"; s.chunks[0].promptLocked=true;
+  s.chunks[1].prompt="AI prompt"; s.chunks[1].promptSource="ai"; s.chunks[1].promptLocked=false;
+  s.planPreview=[{chunkId:s.chunks[1].id,progression:"Progress",ending:"Ending"}];
+  workspace.refresh();
+  assert.equal(root.querySelector("[data-seq-plan]").hidden,false);
+  click('[data-seq-generate]'); await flush();
+  assert.equal(s.planPreview,null);
+  assert.equal(root.querySelector("[data-seq-plan]").hidden,true);
+  const payload=requests.at(-1);
+  assert.equal(payload.action,"all");
+  assert.equal(payload.sequence.maxChunks,7);
+  assert.equal(payload.sequence.chunks[0].instructionLocked,true);
+  assert.equal(payload.sequence.chunks[0].instructionSource,"outline");
+  assert.equal(payload.sequence.chunks[0].promptSource,"manual");
+  assert.equal(payload.sequence.chunks[0].promptLocked,true);
+  assert.equal(payload.sequence.chunks[1].promptSource,"ai");
+  assert.equal(payload.sequence.chunks[1].promptLocked,false);
+  assert.equal("planPreview" in payload.sequence,false);
+  assert.doesNotMatch(JSON.stringify(payload.sequence),/Progress|Ending/);
+  assert.equal(s.chunks[0].prompt,"Locked prompt");
+  assert.equal(s.chunks[1].prompt,"AI "+s.chunks[1].id);
+  await window.happyDOM.close();
+});
+
+test("plan events stay live through generation without automatic persistence", async () => {
+  const pending=deferred(); let payload,send;
+  const {window,root,workspace,click,flush}=await sequenceFixture({run:(p,cb)=>{payload=p;send=cb;return pending.promise;},cancel:async()=>{}});
+  const s=workspace.state; addChunk(s);
+  s.chunks[0].prompt="first"; s.chunks[1].prompt="second";
+  workspace.refresh();
+  const operation=workspace.controller.start("all"); await flush();
+  send({type:"plan",operation_id:payload.operation_id,steps:[{chunk_id:s.chunks[0].id,progression:"Opens",ending:"Closes"}]});
+  assert.deepEqual(s.planPreview,[{chunkId:s.chunks[0].id,progression:"Opens",ending:"Closes"}]);
+  const panel=root.querySelector("[data-seq-plan]");
+  assert.equal(panel.hidden,false);
+  assert.match(panel.textContent,/Progression: Opens/);
+  assert.match(panel.textContent,/only Save work and Save text draft keep it/);
+  assert.equal(loadSequence(window.localStorage).planPreview,null);
+  send({type:"chunk",operation_id:payload.operation_id,chunk_id:s.chunks[0].id,prompt:"one"});
+  assert.equal(s.chunks[0].prompt,"one");
+  assert.equal(root.querySelector("[data-seq-plan]").hidden,false);
+  send({type:"chunk",operation_id:payload.operation_id,chunk_id:s.chunks[1].id,prompt:"two"});
+  pending.resolve(); await operation;
+  assert.equal(workspace.controller.busy,false);
+  assert.deepEqual(s.planPreview,[{chunkId:s.chunks[0].id,progression:"Opens",ending:"Closes"}]);
+  assert.equal(root.querySelector("[data-seq-plan]").hidden,false);
+  assert.match(root.querySelector("[data-seq-plan]").textContent,/Progression: Opens/);
+  assert.equal(loadSequence(window.localStorage).planPreview,null);
+  assert.equal(loadSequence(window.localStorage).chunks[0].prompt,"one");
   await window.happyDOM.close();
 });

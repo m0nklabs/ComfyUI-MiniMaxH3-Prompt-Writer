@@ -19,7 +19,8 @@ from .sequence_output import validate_output, without_literals, duration_sentenc
 from .sequence_format import COMPACT_CONTRACT, validate_compact
 from .sequence_directives import (compile_directives, conflict_message, directive_error,
                                   directive_types, instruction_conflicts, validate_chunk_directives)
-from .sequence_outline import DEFAULT_OUTLINE_INSTRUCTIONS, is_keep_chunk, normalize_automation, OUTLINE_INSTRUCTIONS_MAX
+from .sequence_outline import (DEFAULT_OUTLINE_INSTRUCTIONS, MAX_SEQUENCE_CHUNKS, effective_max_chunks,
+                               is_keep_chunk, normalize_automation, OUTLINE_INSTRUCTIONS_MAX)
 
 START_ANCHOR_EXCERPT_MAX = 1200
 
@@ -102,6 +103,16 @@ def validate_sequence(body: dict) -> dict:
     chunks = state.get("chunks")
     if not isinstance(chunks, list) or not chunks:
         invalid("Keep at least one chunk.")
+    if len(chunks) > MAX_SEQUENCE_CHUNKS:
+        invalid("A sequence may contain at most 100 scenes.")
+    if "maxChunks" in state:
+        configured = state["maxChunks"]
+        if isinstance(configured, bool) or not isinstance(configured, int) or not 1 <= configured <= MAX_SEQUENCE_CHUNKS:
+            invalid("Maximum scenes must be a whole number from 1 to 100.")
+    max_chunks = effective_max_chunks(state)
+    if len(chunks) > max_chunks:
+        invalid(f"The sequence has {len(chunks)} scenes, above the configured maximum of {max_chunks}. "
+                "Raise the maximum scenes or remove scenes.")
     ids = set()
     for index, c in enumerate(chunks):
         if not isinstance(c, dict) or not isinstance(c.get("id"), str) or not c["id"] or c["id"] in ids:
@@ -120,6 +131,20 @@ def validate_sequence(body: dict) -> dict:
             invalid(f'Chunk {index + 1}: instructionSource must be "manual" or "outline".')
         c.setdefault("locked", False)
         c.setdefault("instructionSource", "manual")
+        if "instructionLocked" in c and not isinstance(c["instructionLocked"], bool):
+            invalid(f"Chunk {index + 1}: instructionLocked must be true or false.")
+        if "promptSource" in c and (not isinstance(c["promptSource"], str)
+                                    or c["promptSource"] not in {"manual", "ai"}):
+            invalid(f'Chunk {index + 1}: promptSource must be "manual" or "ai".')
+        if "promptLocked" in c and not isinstance(c["promptLocked"], bool):
+            invalid(f"Chunk {index + 1}: promptLocked must be true or false.")
+        c.setdefault("instructionLocked", False)
+        c.setdefault("promptSource", "manual")
+        c.setdefault("promptLocked", False)
+        if c["instructionLocked"] and not c["instruction"].strip():
+            invalid(f"Chunk {index + 1}: instructionLocked requires a non-empty instruction.")
+        if c["promptLocked"] and not c["prompt"].strip():
+            invalid(f"Chunk {index + 1}: promptLocked requires a non-empty prompt.")
         if "attention" in c and (not isinstance(c["attention"], str) or len(c["attention"]) > 8000):
             invalid("Chunk attention must be a short text explanation.")
         for key in ("additions", "exclusions"):
@@ -135,12 +160,24 @@ def validate_sequence(body: dict) -> dict:
         invalid("References must be asset identities.")
     if any(state.get(k) is not None and not isinstance(state[k], str) for k in ("first", "last")):
         invalid("Frame assignments must be asset identities.")
+    for boundary, boundary_index, role in (("first", 0, "first"), ("last", len(chunks) - 1, "last")):
+        if state.get(boundary):
+            directives = chunks[boundary_index].get("directives", []) or []
+            if any(isinstance(item, dict) and item.get("type") == "frame_anchor"
+                   and item.get("role") == role for item in directives):
+                invalid(f"Chunk {boundary_index + 1}: the global {role} frame already applies to this chunk; "
+                        f"clear the scene {role} frame anchor or remove the global {role} frame.")
     if body.get("action") not in {"missing", "generate", "refine", "all", "outline"}:
         invalid("Unknown Sequence operation.")
     if not isinstance(body.get("operation_id"), str) or not body["operation_id"]:
         invalid("Sequence operation identity is required.")
-    if body["action"] in {"generate", "refine"} and body.get("chunk_id") not in ids:
-        invalid("The requested chunk no longer exists.")
+    if body["action"] in {"generate", "refine"}:
+        if body.get("chunk_id") not in ids:
+            invalid("The requested chunk no longer exists.")
+        target_index = next(i for i, c in enumerate(chunks) if c["id"] == body["chunk_id"])
+        if chunks[target_index]["promptLocked"]:
+            invalid(f"Chunk {target_index + 1}: its prompt is locked. Unlock the prompt before generating or "
+                    "refining it.")
     if body["action"] == "refine" and (not isinstance(body.get("instruction"), str) or not body["instruction"].strip()):
         invalid("Describe the refinement.")
     if body["action"] == "outline":
@@ -155,6 +192,10 @@ def validate_sequence(body: dict) -> dict:
         if structure == "range" and keep_count > automation["max"]:
             invalid(f"Storyboard planning keeps {keep_count} fixed scenes, but Range allows at most "
                     f"{automation['max']}. Reduce KEEP scenes or raise the Range maximum.")
+        planned = automation["count"] if structure == "exact" else automation["max"] if structure == "range" else 0
+        if planned > max_chunks:
+            invalid(f"Storyboard planning can create up to {planned} scenes, above the configured maximum of "
+                    f"{max_chunks}. Raise the maximum scenes or lower the storyboard scene count.")
     for k in ("thinking", "unload_after"):
         if not isinstance(body.get(k, False), bool):
             invalid(f"{k} must be a boolean.")
@@ -314,7 +355,15 @@ def assemble_chunk(state, index, body, media, action_plan=None, notes=None):
     position = "only / final" if len(rows) == 1 else "first" if index == 0 else "final" if index == len(rows) - 1 else "middle"
     bindings = []
     for asset, (asset_id, role) in zip(assets, assigned):
-        authoring = "first frame" if role == "First frame" else "last frame" if role == "Last frame" else f"reference {state['references'].index(asset_id) + 1}" if asset_id in state["references"] else "chunk-added reference"
+        if role == "First frame":
+            authoring = ("first frame" if index == 0 and state.get("first") == asset_id
+                         else "scene first frame")
+        elif role == "Last frame":
+            authoring = ("last frame" if index == len(rows) - 1 and state.get("last") == asset_id
+                         else "scene last frame")
+        else:
+            authoring = (f"reference {state['references'].index(asset_id) + 1}"
+                         if asset_id in state["references"] else "chunk-added reference")
         bindings.append(f"{authoring} → {asset['reference']} ({role}): {_media_line(asset)}")
     text = (f"CREATIVE BRIEF (whole sequence)\n{state['brief']}\n\n"
             f"SEQUENCE HORIZON — context only, not output\n"
@@ -378,7 +427,7 @@ def assemble_chunk(state, index, body, media, action_plan=None, notes=None):
              f"{position} interval of the sequence; {len(rows)-index-1} clips remain afterward. "
              + ("Use plain descriptive prose for this target. " if compact else "Use [Shot 1] for this continuous target unless the user requested cuts. ")
              + "Honor explicit camera requests but otherwise add no camera moves. "
-             + ("Match the supplied last frame at this target's end. " if index == len(rows)-1 and state.get("last") else "")
+             + ("Match the supplied last frame at this target's end. " if any(role == "Last frame" for _, role in assigned) else "")
              + "Continue from the preceding clip's end state without replaying it. Use only current media labels. "
              + ("Return a standalone natural-language description followed by overall_soundscape and non_diegetic_music. " if compact else
                 "Return the official guide's complete sections for this local clip only. "

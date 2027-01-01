@@ -1,4 +1,4 @@
-import { currentWork } from "./writer_book.js";
+import { currentWork, withoutPlanPreview } from "./writer_book.js";
 
 // One ordered write stream. Only a short-lived text/revision recovery journal
 // goes in browser storage, never thumbnails, raw media or provider settings.
@@ -7,9 +7,20 @@ const PROFILE = "h3ps.book.profile.v2";
 export function createBookStorage({ storage, uid, request, onError, onSaved, session }) {
   let viewScope, sectionKey, section, profile, journal, revision, epoch, pending, inflight, timer, last, busy = 0, failed;
   let fromServer, conflictKey, conflict, savedHistory;
+  // Live plan previews stay out of automatic book persistence; saved entries keep theirs.
+  const storageBook = book => {
+    if (!book) return book;
+    return {
+      ...book,
+      groups: Object.fromEntries(Object.entries(book.groups || {}).map(([space, group]) => [
+        space, { ...group, tabs: (group.tabs || []).map(withoutPlanPreview) },
+      ])),
+      recent: (book.recent || []).map(withoutPlanPreview),
+    };
+  };
   const snapshot = book => {
     if (!book) return {};
-    const { recent, saved, ...draft } = book;
+    const { recent, saved, ...draft } = storageBook(book);
     return { draft:JSON.stringify(draft), history:JSON.stringify({recent, saved}) };
   };
   const unpack = item => ({ ...JSON.parse(item.draft), ...JSON.parse(item.history) });
@@ -24,7 +35,7 @@ export function createBookStorage({ storage, uid, request, onError, onSaved, ses
   function textCopy(book) {
     const work = currentWork(book);
     const copy = { ...work, media:[] };
-    if (work.sequence) copy.sequence = { ...work.sequence, first:null, last:null, references:[],
+    if (work.sequence) copy.sequence = { ...work.sequence, planPreview:null, first:null, last:null, references:[],
       chunks:work.sequence.chunks.map(c => ({ ...c, additions:[], exclusions:[] })) };
     return copy;
   }
@@ -117,7 +128,7 @@ export function createBookStorage({ storage, uid, request, onError, onSaved, ses
         // An in-flight write may become the parent on reload. Preserve a full
         // snapshot in that case, and whenever history itself changed.
         const entry = !inflight && next.history === savedHistory
-          ? { ...meta, draft:JSON.parse(next.draft) } : { ...meta, book };
+          ? { ...meta, draft:JSON.parse(next.draft) } : { ...meta, book:storageBook(book) };
         storage.setItem(journal, JSON.stringify(entry));
       } catch {
         // The server can hold larger documents than localStorage.

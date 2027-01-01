@@ -96,6 +96,30 @@ test("opening another window is read-only, including normalized transient state"
   assert.deepEqual(requests,["read"]);
 });
 
+test("automatic book persistence omits the live plan preview while saved work keeps it", async () => {
+  const local = store(), remote = book();
+  let sent;
+  const api = createBookStorage({storage:local, session:store(), uid, onError:assert.fail, onSaved:()=>{},
+    request:async ({action, book:target}) => {
+      if (action === "read") return {scope:"test", revision:1, book:structuredClone(remote)};
+      sent = structuredClone(target);
+      return {revision:2};
+    }});
+  const b = await api.open();
+  const work = currentWork(b);
+  const preview = [{chunkId:"c1", progression:"LIVE PLAN", ending:"LIVE ENDING"}];
+  work.inSequence = true;
+  work.sequence = { version:1, brief:"", chunks:[{id:"c1", prompt:"x"}], planPreview:structuredClone(preview) };
+  b.saved = [snapshot(work, {uid, name:"Explicit save"})];
+  assert.deepEqual(b.saved[0].sequence.planPreview, preview);
+  assert.equal(await api.write(b, true), true);
+  const tab = sent.groups.video.tabs.find(item => item.sequence);
+  assert.ok(tab);
+  assert.equal(tab.sequence.planPreview, null);
+  assert.deepEqual(sent.saved[0].sequence.planPreview, preview);
+  assert.deepEqual(currentWork(b).sequence.planPreview, preview);
+});
+
 test("typing journals only the draft but a changed history or pending parent survives reload",async () => {
   const local=store(), remote=book();
   remote.recent=[{prompt:"x".repeat(100000)}];
@@ -355,6 +379,37 @@ test("opening a Sequence JSON leaves both Single mode drafts in their original t
   assert.equal(imported.sequence.brief,"sequence");
   imported.drafts.Reference.prompt = "edited elsewhere";
   assert.deepEqual(source,before);
+});
+
+test("Sequence JSON import preserves P2 maxChunks, plan preview, locks and provenance", async () => {
+  const {draftFile,parseDraft} = await import("../web/draft_files.js");
+  const {newSequence} = await import("../web/sequence_state.js");
+  const b = book(), state = newSequence();
+  state.maxChunks = 37;
+  state.chunks[0].instruction = "Imported locked direction";
+  state.chunks[0].instructionLocked = true;
+  state.chunks[0].instructionSource = "outline";
+  state.chunks[0].prompt = "Imported locked prompt";
+  state.chunks[0].promptSource = "ai";
+  state.chunks[0].promptLocked = true;
+  state.chunks[0].undoSource = ["manual"];
+  state.chunks[0].redoSource = ["ai"];
+  state.chunks[0].directives = [{ type:"frame_anchor", role:"first", asset:"asset-first" }, { type:"camera" }];
+  state.planPreview = [{ chunkId:state.chunks[0].id, progression:"Imported progression", ending:"Imported ending" }];
+  const encoded = draftFile("sequence", state);
+  const imported = fromTextDraft(b, parseDraft(JSON.stringify(encoded)), uid);
+  assert.equal(imported.inSequence, true);
+  assert.equal(imported.sequence.maxChunks, 37);
+  assert.deepEqual(imported.sequence.planPreview, [
+    { chunkId:imported.sequence.chunks[0].id, progression:"Imported progression", ending:"Imported ending" },
+  ]);
+  assert.notEqual(imported.sequence.planPreview[0].chunkId, state.chunks[0].id);
+  assert.deepEqual(imported.sequence.chunks.map(c => [c.instructionLocked, c.instructionSource, c.promptSource, c.promptLocked]),
+    [[true, "outline", "ai", true]]);
+  // Text drafts never carry live bindings or revision history.
+  assert.deepEqual(imported.sequence.chunks[0].undoSource, []);
+  assert.deepEqual(imported.sequence.chunks[0].redoSource, []);
+  assert.deepEqual(imported.sequence.chunks[0].directives, [{ type:"camera" }]);
 });
 
 test("Image Edit JSON enters its own tab without borrowing any existing attachment", async () => {

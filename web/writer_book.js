@@ -148,6 +148,8 @@ export function matchingEntries(book, section, query) {
     const chunks = Array.isArray(sequence?.chunks) ? sequence.chunks : [];
     const haystack = [item.name,item.brief,item.prompt,item.mode,item.model,
       ...(sequence ? [sequence.brief, sequence.instructions, sequence.outlineInstructions,
+        ...(Array.isArray(sequence.planPreview)
+          ? sequence.planPreview.flatMap(step => [step?.progression, step?.ending]).filter(value => typeof value === "string") : []),
         ...chunks.flatMap(chunk => [chunk?.instruction, chunk?.prompt, ...textOf(chunk?.directives)])] : []),
       ...(item.media || []).map(a => a.filename)].join("\n").toLowerCase();
     return words.every(w => haystack.includes(w));
@@ -161,9 +163,15 @@ export function appendRecent(book, entry, limit = RECENT_LIMIT) {
 }
 
 // Completed sequence runs share the single Writer Recent shelf and its cap.
+// The live plan preview is never part of automatic history or tab persistence.
+export function withoutPlanPreview(work) {
+  if (!work || typeof work !== "object" || !work.sequence || typeof work.sequence !== "object") return work;
+  return { ...work, sequence: { ...work.sequence, planPreview: null } };
+}
+
 export function recordSequenceRun(book, work, { uid, status = "complete" } = {}) {
   if (status !== "complete" || !work?.inSequence || !work?.sequence) return null;
-  return appendRecent(book, snapshot(work, { uid, type:"sequence" }));
+  return appendRecent(book, snapshot(withoutPlanPreview(work), { uid, type:"sequence" }));
 }
 
 export function fromTextDraft(book, value, uid) {

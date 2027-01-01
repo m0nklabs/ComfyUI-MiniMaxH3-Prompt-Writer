@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { draftFile, draftFilename, parseDraft } from "../web/draft_files.js";
-import { DEFAULT_SEQUENCE_INSTRUCTIONS, COMPACT_SEQUENCE_INSTRUCTIONS, LEGACY_DEFAULT_SEQUENCE_INSTRUCTIONS, LEGACY_COMPACT_SEQUENCE_INSTRUCTIONS, newSequence, addChunk, DEFAULT_AUTOMATION, DEFAULT_OUTLINE_INSTRUCTIONS } from "../web/sequence_state.js";
+import { DEFAULT_SEQUENCE_INSTRUCTIONS, COMPACT_SEQUENCE_INSTRUCTIONS, LEGACY_DEFAULT_SEQUENCE_INSTRUCTIONS, LEGACY_COMPACT_SEQUENCE_INSTRUCTIONS, newSequence, addChunk, DEFAULT_AUTOMATION, DEFAULT_OUTLINE_INSTRUCTIONS, DEFAULT_MAX_CHUNKS } from "../web/sequence_state.js";
 import { buildGeneratePayload, buildRefinePayload } from "../web/studio_state.js";
 
 test("draft filenames identify the workspace and local save time",()=>{
@@ -17,8 +17,12 @@ test("Save downloads a loadable draft with a timestamp and no model configuratio
   for(const kind of ["single","sequence"]) {
     let blob,clicked=false;
     const link={click(){clicked=true;}};
+    const sequenceState=newSequence();
+    if(kind === "sequence") sequenceState.chunks[0].directives=[
+      {type:"frame_anchor",role:"first",asset:"a"},{type:"frame_anchor",role:"last",asset:"a"},
+    ];
     const state={mode:"Reference",assets:[{id:"a",mode:"Reference",reference:"<Picture 1>",filename:"portrait.png"}],
-      sequence:{active:kind === "sequence",state:newSequence()},customSystemPrompts:{reference:"Custom instructions"},
+      sequence:{active:kind === "sequence",state:sequenceState},customSystemPrompts:{reference:"Custom instructions"},
       durationSeconds:8,aspectRatio:"9:16",apiKey:"not exported"};
     const save=new Function("studio","currentDraftFields","draftFile","draftFilename","Blob","URL","document","setTimeout","showToast",saveSource+";return saveTextDraft;")(
       state,()=>({brief:"Test brief",prompt:"Test prompt"}),draftFile,draftFilename,Blob,
@@ -29,8 +33,15 @@ test("Save downloads a loadable draft with a timestamp and no model configuratio
     assert.match(link.download,new RegExp(`^h3-${kind}-\\d{4}-\\d{2}-\\d{2}_\\d{2}-\\d{2}-\\d{2}\\.json$`));
     const encoded=await blob.text(), loaded=parseDraft(encoded);
     assert.equal(loaded.kind,kind);
-    assert.deepEqual(loaded.media,["<Picture 1>: portrait.png"]);
+    assert.deepEqual(loaded.media, kind === "sequence"
+      ? ["<Picture 1>: portrait.png","Chunk 1 first frame: portrait.png","Chunk 1 last frame: portrait.png"]
+      : ["<Picture 1>: portrait.png"]);
     assert.ok(!encoded.includes("not exported"));
+    if(kind === "sequence") {
+      assert.deepEqual(loaded.content.chunks[0].directives,[]);
+      assert.equal(encoded.includes("frame_anchor"),false);
+      assert.equal(encoded.includes('"asset"'),false);
+    }
   }
 });
 
@@ -129,6 +140,12 @@ test("older Sequence drafts without new fields normalize with defaults and legac
   assert.equal(loaded.content.outlineInstructions,DEFAULT_OUTLINE_INSTRUCTIONS);
   assert.deepEqual(loaded.content.automation,DEFAULT_AUTOMATION);
   assert.deepEqual(loaded.content.chunks.map(chunk=>[chunk.locked,chunk.instructionSource]),[[false,"manual"],[false,"manual"]]);
+  assert.equal(loaded.content.maxChunks,DEFAULT_MAX_CHUNKS);
+  assert.equal(loaded.content.planPreview,null);
+  assert.deepEqual(loaded.content.chunks.map(chunk=>[chunk.instructionLocked,chunk.promptSource,chunk.promptLocked]),[[false,"manual",false],[false,"manual",false]]);
+  // Older drafts with manual non-empty text and no lock fields load unlocked.
+  assert.equal(loaded.content.chunks[0].instruction,"Old direction");
+  assert.equal(loaded.content.chunks[0].prompt,"Old prompt");
   const compact={...legacy,content:{...legacy.content,instructions:LEGACY_COMPACT_SEQUENCE_INSTRUCTIONS,outputFormat:"compact"}};
   assert.equal(parseDraft(JSON.stringify(compact)).content.instructions,COMPACT_SEQUENCE_INSTRUCTIONS);
   const custom={...legacy,content:{...legacy.content,instructions:"My exact instructions"}};
@@ -214,4 +231,146 @@ test("Sequence drafts reject invalid duration ranges, durations and scene direct
   const tooMany=base(),chunk=tooMany.content.chunks[0];
   tooMany.content.chunks=Array.from({length:101},(_,index)=>({...chunk,id:`chunk-${index}`,directives:[]}));
   assert.throws(()=>parseDraft(JSON.stringify(tooMany)),/1-100/);
+});
+
+test("Sequence drafts round-trip maxChunks, plan preview, locks and provenance while stripping frame anchors",()=>{
+  const state=newSequence();
+  state.maxChunks=40;
+  state.chunks[0].instruction="Locked direction";
+  state.chunks[0].instructionLocked=true;
+  state.chunks[0].instructionSource="outline";
+  state.chunks[0].prompt="Locked prompt";
+  state.chunks[0].promptSource="ai";
+  state.chunks[0].promptLocked=true;
+  state.chunks[0].directives=[{type:"frame_anchor",role:"first",asset:"asset-first"},{type:"frame_anchor",role:"last",asset:"asset-last"},{type:"camera"}];
+  addChunk(state);
+  state.chunks[1].instruction="Second direction";
+  state.chunks[1].instructionSource="manual";
+  state.chunks[1].instructionLocked=false;
+  state.chunks[1].prompt="Second prompt";
+  state.chunks[1].promptSource="manual";
+  state.chunks[1].promptLocked=false;
+  state.chunks[1].directives=[{type:"start_anchor",target:state.chunks[0].id},{type:"frame_anchor",role:"first",asset:"asset-other"},{type:"shots"}];
+  state.planPreview=[
+    {chunkId:state.chunks[1].id,progression:"Second progression text",ending:"Second ending text"},
+    {chunkId:state.chunks[0].id,progression:"First progression text",ending:"First ending text"},
+  ];
+  const draft=draftFile("sequence",state);
+  assert.equal(draft.content.maxChunks,40);
+  assert.deepEqual(draft.content.planPreview,[
+    {chunkId:draft.content.chunks[1].id,progression:"Second progression text",ending:"Second ending text"},
+    {chunkId:draft.content.chunks[0].id,progression:"First progression text",ending:"First ending text"},
+  ]);
+  assert.notEqual(draft.content.planPreview[0].chunkId,state.chunks[1].id);
+  assert.deepEqual(draft.content.chunks[0].directives,[{type:"camera"}]);
+  assert.deepEqual(draft.content.chunks[1].directives.map(directive=>directive.type),["start_anchor","shots"]);
+  assert.equal(draft.content.chunks[1].directives[0].target,draft.content.chunks[0].id);
+  assert.deepEqual(draft.content.chunks.map(chunk=>[chunk.instructionLocked,chunk.instructionSource,chunk.promptSource,chunk.promptLocked]),
+    [[true,"outline","ai",true],[false,"manual","manual",false]]);
+  const loaded=parseDraft(JSON.stringify(draft));
+  assert.equal(loaded.content.maxChunks,40);
+  assert.deepEqual(loaded.content.planPreview,[
+    {chunkId:loaded.content.chunks[1].id,progression:"Second progression text",ending:"Second ending text"},
+    {chunkId:loaded.content.chunks[0].id,progression:"First progression text",ending:"First ending text"},
+  ]);
+  assert.notEqual(loaded.content.planPreview[0].chunkId,draft.content.chunks[1].id);
+  assert.deepEqual(loaded.content.chunks[0].directives,[{type:"camera"}]);
+  assert.deepEqual(loaded.content.chunks[1].directives.map(directive=>directive.type),["start_anchor","shots"]);
+  assert.equal(loaded.content.chunks[1].directives[0].target,loaded.content.chunks[0].id);
+  assert.deepEqual(loaded.content.chunks.map(chunk=>[chunk.instructionLocked,chunk.instructionSource,chunk.promptSource,chunk.promptLocked]),
+    [[true,"outline","ai",true],[false,"manual","manual",false]]);
+});
+
+test("legacy Sequence drafts without maxChunks use 24 or the chunk count",()=>{
+  const legacy=count=>({format:"h3-writer-draft",version:1,kind:"sequence",content:{
+    aspectRatio:"16:9",brief:"Legacy brief",instructions:"Legacy instructions",defaultDuration:10,outputFormat:"official",
+    chunks:Array.from({length:count},(_,index)=>({id:`chunk-${index}`,duration:10,instruction:"",prompt:""})),
+  }});
+  assert.equal(parseDraft(JSON.stringify(legacy(1))).content.maxChunks,24);
+  assert.equal(parseDraft(JSON.stringify(legacy(24))).content.maxChunks,24);
+  assert.equal(parseDraft(JSON.stringify(legacy(25))).content.maxChunks,25);
+  assert.equal(parseDraft(JSON.stringify(legacy(100))).content.maxChunks,100);
+  assert.throws(()=>parseDraft(JSON.stringify(legacy(101))),/1-100/);
+  const explicit=legacy(2); explicit.content.maxChunks=2;
+  assert.equal(parseDraft(JSON.stringify(explicit)).content.maxChunks,2);
+});
+
+test("Sequence drafts reject invalid maxChunks, locks, provenance and plan preview without clamping",()=>{
+  const base=()=>JSON.parse(JSON.stringify({format:"h3-writer-draft",version:1,kind:"sequence",content:{...newSequence(),media:[]}}));
+  const twoChunks=()=>{const value=base(); value.content.chunks.push({...value.content.chunks[0],id:"chunk-two"}); return value;};
+  const mutate=(value,fn)=>{fn(value.content); return ()=>parseDraft(JSON.stringify(value));};
+  assert.doesNotThrow(()=>parseDraft(JSON.stringify(base())));
+  for(const bad of [0,101,-1,2.5,"24",true,false,null,{},[]]) {
+    assert.throws(mutate(base(),content=>{content.maxChunks=bad;}),/maximum scenes/,`maxChunks ${JSON.stringify(bad)}`);
+  }
+  assert.throws(mutate(twoChunks(),content=>{content.maxChunks=1;}),/maximum scenes/);
+  assert.doesNotThrow(mutate(twoChunks(),content=>{content.maxChunks=2;}));
+  assert.doesNotThrow(mutate(twoChunks(),content=>{content.maxChunks=100;}));
+  for(const bad of ["true",1,0,null,{}]) {
+    assert.throws(mutate(base(),content=>{content.chunks[0].instructionLocked=bad;}),/instruction lock/,`instructionLocked ${JSON.stringify(bad)}`);
+    assert.throws(mutate(base(),content=>{content.chunks[0].promptLocked=bad;}),/prompt lock/,`promptLocked ${JSON.stringify(bad)}`);
+  }
+  for(const blank of ["","   ","\n\t"]) {
+    assert.throws(mutate(base(),content=>{content.chunks[0].instructionLocked=true;content.chunks[0].instruction=blank;}),/instruction cannot be blank/);
+    assert.throws(mutate(base(),content=>{content.chunks[0].promptLocked=true;content.chunks[0].prompt=blank;}),/prompt cannot be blank/);
+  }
+  assert.doesNotThrow(mutate(base(),content=>{content.chunks[0].instruction="";content.chunks[0].prompt="";content.chunks[0].instructionLocked=false;content.chunks[0].promptLocked=false;}));
+  assert.doesNotThrow(mutate(base(),content=>{content.chunks[0].instruction="Locked direction";content.chunks[0].instructionLocked=true;content.chunks[0].prompt="Locked prompt";content.chunks[0].promptLocked=true;}));
+  for(const bad of ["ai ","AI","","auto",1,null,true]) {
+    assert.throws(mutate(base(),content=>{content.chunks[0].promptSource=bad;}),/prompt source/,`promptSource ${JSON.stringify(bad)}`);
+  }
+  assert.doesNotThrow(mutate(base(),content=>{content.chunks[0].promptSource="ai";content.chunks[0].prompt="Prompt";}));
+
+  const withPreview=preview=>{const value=twoChunks(); value.content.planPreview=preview; return value;};
+  for(const bad of ["x",5,{},true,[]]) {
+    assert.throws(()=>parseDraft(JSON.stringify(withPreview(bad))),/plan preview/,`planPreview ${JSON.stringify(bad)}`);
+  }
+  assert.equal(parseDraft(JSON.stringify(withPreview(null))).content.planPreview,null);
+  const absent=twoChunks(); delete absent.content.planPreview;
+  assert.equal(parseDraft(JSON.stringify(absent)).content.planPreview,null);
+  for(const bad of [null,"x",5,[],{}]) {
+    assert.throws(()=>parseDraft(JSON.stringify(withPreview([bad]))),/plan preview/,`plan preview item ${JSON.stringify(bad)}`);
+  }
+  const mutatePreview=fn=>{const value=twoChunks(); fn(value.content,value.content.chunks); return ()=>parseDraft(JSON.stringify(value));};
+  assert.throws(mutatePreview((content,[first])=>{content.planPreview=[{chunkId:first.id,progression:"Grow"}];}),/plan preview/);
+  assert.throws(mutatePreview((content,[first])=>{content.planPreview=[{chunkId:first.id,progression:"Grow",ending:"Rest",extra:true}];}),/plan preview/);
+  assert.throws(mutatePreview((content,[first])=>{content.planPreview=[{chunkId:first.id,progression:"Grow",ending:"Rest",other:null}];}),/plan preview/);
+  assert.throws(mutatePreview((content,[first])=>{content.planPreview=[{chunkId:"missing",progression:"Grow",ending:"Rest"}];}),/chunk id/);
+  assert.throws(mutatePreview((content,[first])=>{content.planPreview=[{chunkId:"",progression:"Grow",ending:"Rest"}];}),/chunk id/);
+  assert.throws(mutatePreview((content,[first])=>{content.planPreview=[{chunkId:5,progression:"Grow",ending:"Rest"}];}),/chunk id/);
+  assert.throws(mutatePreview((content,[first])=>{content.planPreview=[{chunkId:null,progression:"Grow",ending:"Rest"}];}),/chunk id/);
+  assert.throws(mutatePreview((content,[first])=>{content.planPreview=[{chunkId:first.id,progression:"Grow",ending:"Rest"},{chunkId:first.id,progression:"Again",ending:"Again"}];}),/duplicate/);
+  for(const key of ["progression","ending"]) {
+    for(const bad of ["","   ",5,null,true,{}]) {
+      assert.throws(mutatePreview((content,[first])=>{content.planPreview=[{chunkId:first.id,progression:"Grow",ending:"Rest",[key]:bad}];}),/plan preview/,`plan preview ${key} ${JSON.stringify(bad)}`);
+    }
+    assert.throws(mutatePreview((content,[first])=>{content.planPreview=[{chunkId:first.id,progression:"Grow",ending:"Rest",[key]:"x".repeat(4001)}];}),/4000/,`plan preview ${key} oversized`);
+  }
+  assert.doesNotThrow(mutatePreview((content,[first])=>{content.planPreview=[{chunkId:first.id,progression:"x".repeat(4000),ending:"   padded   "}];}));
+});
+
+test("Sequence drafts validate frame anchors then omit them from exported and imported drafts",()=>{
+  const state=newSequence(); addChunk(state);
+  state.chunks[0].directives=[{type:"frame_anchor",role:"first",asset:"asset-first"},{type:"camera"}];
+  state.chunks[1].directives=[{type:"start_anchor",target:state.chunks[0].id},{type:"frame_anchor",role:"last",asset:"asset-last"},{type:"end_hold"}];
+  const exported=draftFile("sequence",state);
+  assert.deepEqual(exported.content.chunks[0].directives,[{type:"camera"}]);
+  assert.deepEqual(exported.content.chunks[1].directives.map(directive=>directive.type),["start_anchor","end_hold"]);
+  assert.equal(exported.content.chunks[1].directives[0].target,exported.content.chunks[0].id);
+  const raw=JSON.parse(JSON.stringify({format:"h3-writer-draft",version:1,kind:"sequence",content:{...state,media:[]}}));
+  const imported=parseDraft(JSON.stringify(raw));
+  assert.deepEqual(imported.content.chunks[0].directives,[{type:"camera"}]);
+  assert.deepEqual(imported.content.chunks[1].directives.map(directive=>directive.type),["start_anchor","end_hold"]);
+  assert.equal(imported.content.chunks[1].directives[0].target,imported.content.chunks[0].id);
+  assert.equal(JSON.stringify(raw).includes("frame_anchor"),true);
+  assert.equal(JSON.stringify(exported).includes("frame_anchor"),false);
+  const rawDraft=directives=>{const value=newSequence(); value.chunks[0].directives=directives; return {format:"h3-writer-draft",version:1,kind:"sequence",content:{...value,media:[]}};};
+  for(const [directives,pattern] of [
+    [[{type:"frame_anchor",role:"first",asset:"asset-first"},{type:"frame_anchor",role:"first",asset:"asset-two"}],/Duplicate frame_anchor/],
+    [[{type:"frame_anchor",role:"middle",asset:"asset-first"}],/frame_anchor role/],
+    [[{type:"frame_anchor",role:"first",asset:""}],/frame_anchor directive needs a media asset id/],
+    [[{type:"frame_anchor",role:"first"}],/frame_anchor/],
+    [[{type:"frame_anchor",role:"first",asset:"asset-first",extra:1}],/frame_anchor/],
+  ]) assert.throws(()=>parseDraft(JSON.stringify(rawDraft(directives))),pattern,JSON.stringify(directives));
+  assert.doesNotThrow(()=>parseDraft(JSON.stringify(rawDraft([{type:"frame_anchor",role:"first",asset:"asset-first"}]))));
 });

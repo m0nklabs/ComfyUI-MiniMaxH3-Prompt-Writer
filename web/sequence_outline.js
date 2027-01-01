@@ -1,6 +1,6 @@
 import {
   DEFAULT_AUTOMATION, DEFAULT_OUTLINE_INSTRUCTIONS, OUTLINE_MAX_SCENES, OUTLINE_MIN_SCENES,
-  duration, isKeepChunk, newChunk, normalizeAutomation, normalizeDurationRange,
+  clearConflictingFrameAnchors, duration, isKeepChunk, maxChunksFor, newChunk, normalizeAutomation, normalizeDurationRange,
 } from "./sequence_state.js";
 
 export {
@@ -21,6 +21,11 @@ export function planBlockReason(state) {
   }
   if (automation.structure === "range" && kept > automation.max) {
     return `${kept} kept ${scenes} ${verb} the maximum of ${automation.max} scene${automation.max === 1 ? "" : "s"}. Unlock a scene or raise the maximum.`;
+  }
+  const limit = maxChunksFor(state);
+  const planned = automation.structure === "exact" ? automation.count : automation.structure === "range" ? automation.max : 0;
+  if (planned > limit) {
+    return `Storyboard planning can create up to ${planned} scenes, above the configured maximum of ${limit}. Raise the maximum scenes or lower the storyboard scene count.`;
   }
   return null;
 }
@@ -87,6 +92,16 @@ export function reviewWarning(state, review) {
     .filter(chunk => keptIds.has(chunk.id) && (Array.isArray(chunk.directives) ? chunk.directives : [])
       .some(directive => directive?.type === "start_anchor" && droppedSet.has(directive.target)))
     .map(chunk => chunk.id);
+  const scenes = Array.isArray(review?.scenes) ? review.scenes : [];
+  const first = scenes[0]?.keep ? current.find(chunk => chunk.id === scenes[0].keepId) : null;
+  const last = scenes.at(-1)?.keep ? current.find(chunk => chunk.id === scenes.at(-1).keepId) : null;
+  const clearedFrames = [];
+  if (state?.first && (first?.directives || []).some(directive => directive?.type === "frame_anchor" && directive.role === "first")) {
+    clearedFrames.push({ chunkId: first.id, role: "first" });
+  }
+  if (state?.last && (last?.directives || []).some(directive => directive?.type === "frame_anchor" && directive.role === "last")) {
+    clearedFrames.push({ chunkId: last.id, role: "last" });
+  }
   const parts = [];
   if (dropped.length) {
     const labels = dropped.map(chunk => `Chunk ${current.indexOf(chunk) + 1}`).join(", ");
@@ -95,7 +110,10 @@ export function reviewWarning(state, review) {
   if (clearedAnchors.length) {
     parts.push(`${clearedAnchors.length} start-anchor directive${clearedAnchors.length === 1 ? "" : "s"} on kept ${clearedAnchors.length === 1 ? "chunk" : "chunks"} will be cleared.`);
   }
-  return { droppedIds, clearedAnchors, message: parts.join(" ") };
+  if (clearedFrames.length) {
+    parts.push(`${clearedFrames.length} scene frame anchor${clearedFrames.length === 1 ? "" : "s"} will be cleared because the global First/Last frame takes precedence on the new boundary.`);
+  }
+  return { droppedIds, clearedAnchors, clearedFrames, message: parts.join(" ") };
 }
 
 // Explicit Apply: preserve KEEP objects and order, replace unlocked scenes, clear stale anchors.
@@ -147,6 +165,10 @@ export function applyOutlineReview(state, review) {
   if (automation.structure === "range" && (scenes.length < automation.min || scenes.length > automation.max)) {
     throw Error(`The storyboard has ${scenes.length} scenes, outside the ${automation.min}–${automation.max} range. Plan again.`);
   }
+  const limit = maxChunksFor(state);
+  if (scenes.length > limit) {
+    throw Error(`The storyboard has ${scenes.length} scenes, above the configured maximum of ${limit}. Raise the maximum scenes or plan again.`);
+  }
   if (automation.structure === "keep") {
     if (scenes.length !== chunks.length) throw Error("The storyboard no longer matches the current scene count. Plan again.");
     chunks.forEach((chunk, index) => {
@@ -176,9 +198,12 @@ export function applyOutlineReview(state, review) {
     chunk.instruction = scene.instruction;
     chunk.instructionSource = scene.aiInstruction && scene.instruction.trim() && scene.instruction === scene.initialInstruction
       ? "outline" : "manual";
+    chunk.instructionLocked = chunk.instructionSource === "manual" && chunk.instruction.trim() !== "";
     return chunk;
   });
   const droppedIds = chunks.filter(chunk => droppedSet.has(chunk.id)).map(chunk => chunk.id);
   state.chunks = next;
-  return { count: next.length, droppedIds, clearedAnchors };
+  const clearedFrames = clearConflictingFrameAnchors(state);
+  state.planPreview = null;
+  return clearedFrames.length ? { count: next.length, droppedIds, clearedAnchors, clearedFrames } : { count: next.length, droppedIds, clearedAnchors };
 }
