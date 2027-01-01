@@ -134,7 +134,8 @@
 /* P1 outline instructions, storyboard planning controls and the ephemeral review. */
 .h3ps-sequence-inputs [data-seq-outline-instructions]{resize:none;overflow:hidden;max-height:none}
 .h3ps-sequence-inputs [data-seq-outline-instructions-panel][hidden],
-.h3ps-sequence-inputs [data-seq-storyboard-panel][hidden]{display:none}
+.h3ps-sequence-inputs [data-seq-storyboard-panel][hidden],
+.h3ps-sequence-inputs [data-seq-templates-panel][hidden]{display:none}
 .h3ps-storyboard-panel{display:grid;gap:12px;padding:0 0 14px}
 .h3ps-storyboard-controls{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px}
 .h3ps-storyboard-controls .h3ps-field{flex:0 1 150px;min-width:120px;gap:5px}
@@ -200,3 +201,17 @@
 .h3ps-sequence-plan-steps>li>strong{font-size:var(--h3ps-font-caption);color:var(--h3ps-muted);font-weight:560;font-variant-numeric:tabular-nums}
 .h3ps-sequence-plan-steps>li>p{margin:0;color:var(--h3ps-text-secondary);font-size:var(--h3ps-font-caption);line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
 .h3ps-sequence-plan-steps>li>p>b{color:var(--h3ps-dim);font-weight:550}
+
+/* P3 total-duration target, auto-run and templates. */
+.h3ps-storyboard-controls .h3ps-outline-total-field{display:grid;flex:0 1 180px;grid-template-columns:minmax(0,1fr) auto;align-items:end;column-gap:6px}
+.h3ps-storyboard-controls .h3ps-outline-total-field>span{grid-column:1 / -1}
+.h3ps-outline-total-field>b{display:flex;align-items:center;height:calc(34px * var(--h3ps-interface-scale));color:var(--h3ps-dim);font-size:var(--h3ps-font-caption);font-weight:400}
+.h3ps-templates-panel{display:grid;gap:10px;padding:0 0 14px}
+.h3ps-templates-panel .h3ps-field{min-width:0;gap:5px}
+.h3ps-templates-panel select,
+.h3ps-templates-panel input[type="text"]{box-sizing:border-box;width:100%;height:calc(34px * var(--h3ps-interface-scale));padding:0 8px;border:1px solid var(--h3ps-border);border-radius:7px;background:var(--h3ps-field);color:var(--h3ps-text);font-size:var(--h3ps-font-control)}
+.h3ps-template-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.h3ps-template-actions .h3ps-text-button{padding:6px 9px;min-height:calc(30px * var(--h3ps-interface-scale));border:1px solid var(--h3ps-border);border-radius:var(--h3ps-radius-sm);color:var(--h3ps-muted);font-size:var(--h3ps-font-caption)}
+.h3ps-template-actions .h3ps-text-button:hover:not(:disabled){color:var(--h3ps-text);border-color:var(--h3ps-border-hover)}
+.h3ps-template-actions [data-seq-action="template-apply"]{background:var(--h3ps-control-selected);color:var(--h3ps-text)}
+.h3ps-template-actions [data-seq-action="template-apply"]:hover:not(:disabled){background:var(--h3ps-control-active);color:var(--h3ps-text)}
