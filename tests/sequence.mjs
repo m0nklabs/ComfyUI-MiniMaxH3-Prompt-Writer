@@ -2697,6 +2697,32 @@ test("templates list builtins first, require confirmation and preserve automatio
   await window.happyDOM.close();
 });
 
+test("template selection survives the browser input-before-change event order", async () => {
+  const {window,root,workspace,click,errors}=await sequenceFixture({ templates: [customTemplate()] });
+  click('[data-seq-action="templates"]');
+  const select=root.querySelector("[data-seq-template-select]");
+  const summary=root.querySelector("[data-seq-template-summary]");
+  const notice=root.querySelector("[data-seq-notice]");
+  // Browsers fire input before change on a select; input must not restore the old selection.
+  select.value="custom-one";
+  select.dispatchEvent(new window.Event("input",{bubbles:true}));
+  assert.equal(select.value,"custom-one");
+  assert.match(summary.textContent,/Custom/);
+  assert.match(summary.textContent,/Range 3–7 scenes/);
+  select.dispatchEvent(new window.Event("change",{bubbles:true}));
+  assert.equal(select.value,"custom-one");
+  click('[data-seq-action="template-apply"]');
+  assert.equal(notice.textContent,"Click Apply template again to replace the current brief and instructions.");
+  click('[data-seq-action="template-apply"]');
+  assert.equal(workspace.state.brief,customTemplate().brief);
+  assert.equal(workspace.state.instructions,customTemplate().instructions);
+  assert.equal(workspace.state.automation.structure,"range");
+  assert.equal(workspace.state.automation.count,5);
+  assert.equal(select.value,"custom-one");
+  assert.deepEqual(errors,[]);
+  await window.happyDOM.close();
+});
+
 test("applying a template clears a stale storyboard review", async () => {
   const done=deferred(); let payload,emit;
   const {window,root,workspace,click,errors,flush}=await sequenceFixture({

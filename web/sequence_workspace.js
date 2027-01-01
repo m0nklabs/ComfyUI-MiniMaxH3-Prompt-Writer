@@ -853,6 +853,7 @@ export function createSequenceWorkspace(host) {
     const el=event.target;
     resetTemplatePending();
     if(el.matches("[data-seq-template-name]")) return;
+    if(el.matches("[data-seq-template-select]")) { templateSelection=el.value; syncTemplates(); return; }
     if(el.matches("[data-seq-brief]")) {state.brief=el.value;fit(el);}
     if(el.matches("[data-seq-instructions]")) { state.instructions=el.value; fit(el); }
     if(el.matches("[data-seq-outline-instructions]")) { state.outlineInstructions=el.value.slice(0,32000); fit(el); }
