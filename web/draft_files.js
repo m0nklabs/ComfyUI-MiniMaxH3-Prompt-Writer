@@ -1,4 +1,4 @@
-import { newSequence, newChunk, DEFAULT_DURATION_RANGE, MIN_CHUNK_DURATION, MAX_CHUNK_DURATION, normalizeSequenceInstructions, validateChunkDirectives } from "./sequence_state.js";
+import { newSequence, newChunk, DEFAULT_DURATION_RANGE, MIN_CHUNK_DURATION, MAX_CHUNK_DURATION, normalizeSequenceInstructions, validateChunkDirectives, normalizeAutomation, OUTLINE_MIN_SCENES, OUTLINE_MAX_SCENES, DEFAULT_AUTOMATION, DEFAULT_OUTLINE_INSTRUCTIONS } from "./sequence_state.js";
 
 const MODES = ["T2VA", "I2VA", "FL2VA", "L2VA", "Reference", "H3Image"];
 const RATIOS = ["1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9", "21:9"];
@@ -23,6 +23,48 @@ function draftDirectives(value, earlierIds) {
   if (value === undefined) return [];
   return validateChunkDirectives(value, earlierIds);
 }
+const AUTOMATION_KEYS = ["structure", "count", "min", "max", "durations", "directions"];
+function outlineInstructionsText(value) {
+  if (value === undefined) return DEFAULT_OUTLINE_INSTRUCTIONS;
+  if (typeof value !== "string" || value.length > 32000) throw Error("Invalid Sequence outline instructions: expected text of at most 32000 characters.");
+  return value;
+}
+function automationCount(value, key, fallback) {
+  if (value === undefined) return fallback;
+  if (!Number.isInteger(value) || value < OUTLINE_MIN_SCENES || value > OUTLINE_MAX_SCENES)
+    throw Error(`Invalid Sequence automation ${key}: expected a whole number from ${OUTLINE_MIN_SCENES} to ${OUTLINE_MAX_SCENES}.`);
+  return value;
+}
+function sequenceAutomation(value) {
+  if (value === undefined) return normalizeAutomation({ ...DEFAULT_AUTOMATION });
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw Error("Invalid Sequence automation settings.");
+  const unknown = Object.keys(value).find(key => !AUTOMATION_KEYS.includes(key));
+  if (unknown !== undefined) throw Error(`Invalid Sequence automation settings: unknown field "${unknown}".`);
+  let structure = DEFAULT_AUTOMATION.structure;
+  if (value.structure !== undefined) {
+    if (!["keep", "exact", "range"].includes(value.structure)) throw Error("Invalid Sequence automation structure: expected keep, exact or range.");
+    structure = value.structure;
+  }
+  const count = automationCount(value.count, "count", DEFAULT_AUTOMATION.count);
+  const min = automationCount(value.min, "min", DEFAULT_AUTOMATION.min);
+  const max = automationCount(value.max, "max", DEFAULT_AUTOMATION.max);
+  if (min > max) throw Error(`Invalid Sequence automation range: min ${min} must not be larger than max ${max}.`);
+  for (const key of ["durations", "directions"])
+    if (value[key] !== undefined && typeof value[key] !== "boolean") throw Error(`Invalid Sequence automation ${key}: expected true or false.`);
+  const durations = value.durations === undefined ? DEFAULT_AUTOMATION.durations : value.durations;
+  const directions = value.directions === undefined ? DEFAULT_AUTOMATION.directions : value.directions;
+  return normalizeAutomation({ structure, count, min, max, durations, directions });
+}
+function draftLocked(value) {
+  if (value === undefined) return false;
+  if (typeof value !== "boolean") throw Error("Invalid draft chunk lock: expected true or false.");
+  return value;
+}
+function draftInstructionSource(value) {
+  if (value === undefined) return "manual";
+  if (value !== "manual" && value !== "outline") throw Error('Invalid draft chunk instruction source: expected "manual" or "outline".');
+  return value;
+}
 
 // Portable text only. Never restore session IDs, paths, credentials or asset bindings.
 export function normalizeDraft(value) {
@@ -43,6 +85,7 @@ export function normalizeDraft(value) {
       const directives = draftDirectives(c.directives, earlier);
       const chunk = { ...newChunk(seconds(c.duration, range.min, range.max, "draft chunk duration"), range),
         instruction: text(c.instruction), prompt: text(c.prompt, 100000),
+        locked: draftLocked(c.locked), instructionSource: draftInstructionSource(c.instructionSource),
         ...(c.attention ? {attention:text(c.attention)} : {}),
         directives: directives.map(directive => directive.type === "start_anchor" ? { type:"start_anchor", target:idMap.get(directive.target) } : { type:directive.type }) };
       idMap.set(c.id, chunk.id);
@@ -50,6 +93,7 @@ export function normalizeDraft(value) {
       return chunk;
     });
     content = { ...newSequence(), brief: text(d.brief, Infinity), instructions: normalizeSequenceInstructions(text(d.instructions, 32000), d.outputFormat),
+      outlineInstructions: outlineInstructionsText(d.outlineInstructions), automation: sequenceAutomation(d.automation),
       aspectRatio: d.aspectRatio, defaultDuration: seconds(d.defaultDuration, range.min, range.max, "draft default duration"),
       durationRange: { ...range }, outputFormat: d.outputFormat, chunks,
       copyFormat: { format: d.copyFormat?.format === "custom" ? "custom" : "prompts",

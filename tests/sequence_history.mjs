@@ -27,6 +27,8 @@ function sequenceFixture() {
   addChunk(seq);
   seq.brief = "A singing character crosses the whole square.";
   seq.instructions = "CUSTOM SEQUENCE INSTRUCTION TOKEN";
+  seq.outlineInstructions = "STORYBOARD LANTERN CHOREOGRAPHY";
+  seq.automation = { structure:"range", count:6, min:3, max:9, durations:true, directions:false };
   seq.outputFormat = "compact";
   seq.defaultDuration = 8;
   seq.aspectRatio = "9:16";
@@ -36,6 +38,8 @@ function sequenceFixture() {
   seq.chunks[0].duration = 6;
   seq.chunks[0].instruction = "Opens with a slow pan";
   seq.chunks[0].prompt = "Opening prompt text";
+  seq.chunks[0].locked = true;
+  seq.chunks[0].instructionSource = "outline";
   seq.chunks[0].additions = ["asset-add"];
   seq.chunks[0].exclusions = ["asset-ref-1"];
   seq.chunks[0].undo = ["older opening"];
@@ -43,6 +47,8 @@ function sequenceFixture() {
   seq.chunks[1].duration = 9;
   seq.chunks[1].instruction = "Dance at the fountain";
   seq.chunks[1].prompt = "Fountain prompt text";
+  seq.chunks[1].locked = false;
+  seq.chunks[1].instructionSource = "manual";
   // Fields added by parallel Sequence work must survive through the generic clone.
   seq.directives = { global:["keep the rhythm"] };
   seq.chunks[0].directives = ["hold the framing"];
@@ -72,13 +78,24 @@ test("a saved sequence snapshots and restores the complete work, including new f
   assert.deepEqual(entry.sequence.directives, { global:["keep the rhythm"] });
   assert.deepEqual(entry.sequence.chunks[0].directives, ["hold the framing"]);
   assert.deepEqual(entry.sequence.chunks[1].durationRange, { min:4, max:12 });
+  assert.equal(entry.sequence.outlineInstructions, "STORYBOARD LANTERN CHOREOGRAPHY");
+  assert.deepEqual(entry.sequence.automation, { structure:"range", count:6, min:3, max:9, durations:true, directions:false });
+  assert.deepEqual(entry.sequence.chunks.map(c => [c.locked, c.instructionSource]), [[true,"outline"],[false,"manual"]]);
 
   // Snapshot data is immutable, including prompts, revisions and media refs.
   work.sequence.chunks[0].prompt = "changed after snapshot";
   work.sequence.directives.global.push("changed later");
+  work.sequence.outlineInstructions = "changed outline";
+  work.sequence.automation.durations = false;
+  work.sequence.chunks[0].locked = false;
+  work.sequence.chunks[0].instructionSource = "manual";
   work.media[0].version_key = "changed";
   assert.equal(entry.sequence.chunks[0].prompt, "Opening prompt text");
   assert.deepEqual(entry.sequence.directives, { global:["keep the rhythm"] });
+  assert.equal(entry.sequence.outlineInstructions, "STORYBOARD LANTERN CHOREOGRAPHY");
+  assert.equal(entry.sequence.automation.durations, true);
+  assert.deepEqual(entry.sequence.chunks[0].locked, true);
+  assert.equal(entry.sequence.chunks[0].instructionSource, "outline");
   assert.equal(entry.media[0].version_key, "v-first");
 
   // A sequence never degrades into a brief-only snapshot.
@@ -106,6 +123,9 @@ test("a saved sequence snapshots and restores the complete work, including new f
   assert.deepEqual(restored.sequence.references, ["asset-ref-1", "asset-ref-2"]);
   assert.deepEqual(restored.sequence.chunks[0].additions, ["asset-add"]);
   assert.deepEqual(restored.sequence.chunks[0].exclusions, ["asset-ref-1"]);
+  assert.equal(restored.sequence.outlineInstructions, "STORYBOARD LANTERN CHOREOGRAPHY");
+  assert.deepEqual(restored.sequence.automation, { structure:"range", count:6, min:3, max:9, durations:true, directions:false });
+  assert.deepEqual(restored.sequence.chunks.map(c => [c.locked, c.instructionSource]), [[true,"outline"],[false,"manual"]]);
   // Single-mode draft fields are not borrowed into the restored Sequence tab.
   assert.equal(restored.drafts.Reference.prompt, "");
   assert.equal(restored.drafts.Reference.brief, "");
@@ -127,7 +147,7 @@ test("sequence history search matches name, brief, instructions, directions, pro
   b.recent = [entry];
   const hits = query => matchingEntries(b, "saved", query).map(item => item.id);
   for (const query of [
-    "SAVED SEQUENCE", "singing character", "CUSTOM SEQUENCE INSTRUCTION",
+    "SAVED SEQUENCE", "singing character", "CUSTOM SEQUENCE INSTRUCTION", "STORYBOARD LANTERN",
     "slow pan", "Fountain prompt", "first.png", "first singing", "hold the framing",
   ]) assert.deepEqual(hits(query), [entry.id], query);
   assert.deepEqual(hits("singing nonexistent-token"), []);
@@ -141,6 +161,35 @@ test("sequence history search matches name, brief, instructions, directions, pro
   assert.equal(matchingEntries(oldBook, "saved", "solar").length, 1);
   oldBook.space = "image";
   assert.equal(matchingEntries(oldBook, "saved", "").length, 0);
+});
+
+test("P1 outline settings, locks and provenance survive Save work, History restore and Recent", () => {
+  const { b, work, seq } = sequenceFixture();
+  const saved = snapshot(work, { uid, name:"Outline saved" });
+  const stored = JSON.parse(JSON.stringify(saved));
+  const restored = fromSnapshot(b, stored, uid);
+  assert.deepEqual(restored.sequence.automation, seq.automation);
+  assert.equal(restored.sequence.outlineInstructions, seq.outlineInstructions);
+  assert.deepEqual(restored.sequence.chunks.map(c => [c.locked, c.instructionSource]), [[true,"outline"],[false,"manual"]]);
+  restored.sequence.automation.directions = true;
+  restored.sequence.outlineInstructions = "edited";
+  restored.sequence.chunks[0].locked = false;
+  restored.sequence.chunks[0].instructionSource = "manual";
+  assert.deepEqual(saved.sequence.automation, seq.automation);
+  assert.equal(saved.sequence.outlineInstructions, seq.outlineInstructions);
+  assert.deepEqual(saved.sequence.chunks.map(c => [c.locked, c.instructionSource]), [[true,"outline"],[false,"manual"]]);
+
+  b.saved = [saved];
+  assert.deepEqual(matchingEntries(b, "saved", "storyboard lantern").map(e => e.id), [saved.id]);
+  assert.deepEqual(matchingEntries({ ...b, saved:[saved, { ...saved, id:"other", sequence:{ ...saved.sequence, outlineInstructions:"different text" } }] }, "saved", "STORYBOARD LANTERN").map(e => e.id), [saved.id]);
+
+  const recent = recordSequenceRun(b, work, { uid, status:"complete" });
+  const recentStored = JSON.parse(JSON.stringify(recent));
+  assert.deepEqual(recentStored.sequence.automation, seq.automation);
+  assert.equal(recentStored.sequence.outlineInstructions, seq.outlineInstructions);
+  assert.deepEqual(recentStored.sequence.chunks.map(c => [c.locked, c.instructionSource]), [[true,"outline"],[false,"manual"]]);
+  assert.deepEqual(matchingEntries(b, "recent", "LANTERN CHOREOGRAPHY").map(e => e.id), [recent.id]);
+  assert.deepEqual(fromSnapshot(b, recentStored, uid).sequence, clone(work.sequence));
 });
 
 test("sequence work summarizes chunks, prompts and files for History", () => {

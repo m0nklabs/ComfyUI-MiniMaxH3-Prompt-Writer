@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { draftFile, draftFilename, parseDraft } from "../web/draft_files.js";
-import { DEFAULT_SEQUENCE_INSTRUCTIONS, COMPACT_SEQUENCE_INSTRUCTIONS, LEGACY_DEFAULT_SEQUENCE_INSTRUCTIONS, LEGACY_COMPACT_SEQUENCE_INSTRUCTIONS, newSequence, addChunk } from "../web/sequence_state.js";
+import { DEFAULT_SEQUENCE_INSTRUCTIONS, COMPACT_SEQUENCE_INSTRUCTIONS, LEGACY_DEFAULT_SEQUENCE_INSTRUCTIONS, LEGACY_COMPACT_SEQUENCE_INSTRUCTIONS, newSequence, addChunk, DEFAULT_AUTOMATION, DEFAULT_OUTLINE_INSTRUCTIONS } from "../web/sequence_state.js";
 import { buildGeneratePayload, buildRefinePayload } from "../web/studio_state.js";
 
 test("draft filenames identify the workspace and local save time",()=>{
@@ -126,10 +126,68 @@ test("older Sequence drafts without new fields normalize with defaults and legac
   assert.deepEqual(loaded.content.chunks.map(chunk=>chunk.duration),[10,8]);
   assert.equal(loaded.content.chunks[0].instruction,"Old direction");
   assert.notEqual(loaded.content.chunks[0].id,"chunk-one");
+  assert.equal(loaded.content.outlineInstructions,DEFAULT_OUTLINE_INSTRUCTIONS);
+  assert.deepEqual(loaded.content.automation,DEFAULT_AUTOMATION);
+  assert.deepEqual(loaded.content.chunks.map(chunk=>[chunk.locked,chunk.instructionSource]),[[false,"manual"],[false,"manual"]]);
   const compact={...legacy,content:{...legacy.content,instructions:LEGACY_COMPACT_SEQUENCE_INSTRUCTIONS,outputFormat:"compact"}};
   assert.equal(parseDraft(JSON.stringify(compact)).content.instructions,COMPACT_SEQUENCE_INSTRUCTIONS);
   const custom={...legacy,content:{...legacy.content,instructions:"My exact instructions"}};
   assert.equal(parseDraft(JSON.stringify(custom)).content.instructions,"My exact instructions");
+});
+
+test("Sequence drafts round-trip outline instructions, automation and chunk provenance",()=>{
+  const state=newSequence();
+  state.outlineInstructions="Custom storyboard instructions: keep the lantern motif.";
+  state.automation={structure:"range",count:6,min:3,max:9,durations:true,directions:true};
+  state.chunks[0].locked=true; state.chunks[0].instructionSource="outline";
+  addChunk(state); state.chunks[1].locked=false; state.chunks[1].instructionSource="manual";
+  const draft=draftFile("sequence",state);
+  assert.equal(draft.content.outlineInstructions,state.outlineInstructions);
+  assert.deepEqual(draft.content.automation,state.automation);
+  assert.deepEqual(draft.content.chunks.map(chunk=>[chunk.locked,chunk.instructionSource]),[[true,"outline"],[false,"manual"]]);
+  const loaded=parseDraft(JSON.stringify(draft));
+  assert.equal(loaded.content.outlineInstructions,state.outlineInstructions);
+  assert.deepEqual(loaded.content.automation,state.automation);
+  assert.deepEqual(loaded.content.chunks.map(chunk=>[chunk.locked,chunk.instructionSource]),[[true,"outline"],[false,"manual"]]);
+  assert.notEqual(loaded.content.chunks[0].id,state.chunks[0].id);
+  assert.equal(draftFile("sequence",{...state,outlineInstructions:""}).content.outlineInstructions,"");
+  assert.equal(draftFile("sequence",{...state,outlineInstructions:"x".repeat(32000)}).content.outlineInstructions.length,32000);
+  const partial=value=>draftFile("sequence",{...newSequence(),automation:value}).content.automation;
+  assert.deepEqual(partial({}),DEFAULT_AUTOMATION);
+  assert.deepEqual(partial({structure:"exact",count:7}),{structure:"exact",count:7,min:2,max:8,durations:false,directions:false});
+  assert.deepEqual(partial({durations:true}),{structure:"keep",count:4,min:2,max:8,durations:true,directions:false});
+  assert.deepEqual(partial({structure:"range",count:12,min:12,max:12,durations:true,directions:true}),
+    {structure:"range",count:12,min:12,max:12,durations:true,directions:true});
+  const legacyChunk=JSON.parse(JSON.stringify(draftFile("sequence",state)));
+  delete legacyChunk.content.chunks[0].locked; delete legacyChunk.content.chunks[0].instructionSource;
+  const legacyLoaded=parseDraft(JSON.stringify(legacyChunk)).content.chunks[0];
+  assert.equal(legacyChunk.content.chunks[0].locked,undefined);
+  assert.equal(legacyChunk.content.chunks[0].instructionSource,undefined);
+  assert.deepEqual([legacyLoaded.locked,legacyLoaded.instructionSource],[false,"manual"]);
+});
+
+test("Sequence drafts reject invalid outline instructions, automation, locks and instruction sources without clamping",()=>{
+  const base=()=>JSON.parse(JSON.stringify({format:"h3-writer-draft",version:1,kind:"sequence",content:{...newSequence(),media:[]}}));
+  const mutate=fn=>{ const value=base(); fn(value.content); return ()=>parseDraft(JSON.stringify(value)); };
+  assert.doesNotThrow(()=>parseDraft(JSON.stringify(base())));
+  for(const bad of [5,null,{},[],true,"x".repeat(32001)]) {
+    assert.throws(mutate(content=>{content.outlineInstructions=bad;}),/outline instructions/,`outlineInstructions ${JSON.stringify(bad)?.slice(0,20)}`);
+  }
+  for(const bad of [null,"keep",[],5]) assert.throws(mutate(content=>{content.automation=bad;}),/automation settings/,`automation ${JSON.stringify(bad)}`);
+  assert.throws(mutate(content=>{content.automation={...DEFAULT_AUTOMATION,extra:true};}),/unknown field/);
+  for(const bad of ["auto","",5,null,true]) assert.throws(mutate(content=>{content.automation={structure:bad};}),/automation structure/,`structure ${JSON.stringify(bad)}`);
+  for(const key of ["count","min","max"]) {
+    for(const bad of [0,13,2.5,"4",true,null,-1]) {
+      assert.throws(mutate(content=>{content.automation={...DEFAULT_AUTOMATION,[key]:bad};}),new RegExp(`automation ${key}`),`${key} ${JSON.stringify(bad)}`);
+    }
+  }
+  assert.throws(mutate(content=>{content.automation={min:9,max:8};}),/range/);
+  assert.throws(mutate(content=>{content.automation={min:9};}),/range/);
+  assert.throws(mutate(content=>{content.automation={max:1};}),/range/);
+  for(const bad of ["true",1,0,null]) assert.throws(mutate(content=>{content.automation={durations:bad};}),/automation durations/,`durations ${JSON.stringify(bad)}`);
+  for(const bad of ["false",1,0,null]) assert.throws(mutate(content=>{content.automation={directions:bad};}),/automation directions/,`directions ${JSON.stringify(bad)}`);
+  for(const bad of ["true",1,null,{}]) assert.throws(mutate(content=>{content.chunks[0].locked=bad;}),/chunk lock/,`locked ${JSON.stringify(bad)}`);
+  for(const bad of ["ai","AI","",1,null,true]) assert.throws(mutate(content=>{content.chunks[0].instructionSource=bad;}),/instruction source/,`instructionSource ${JSON.stringify(bad)}`);
 });
 
 test("Sequence drafts reject invalid duration ranges, durations and scene directives",()=>{
