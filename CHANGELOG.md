@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.0 - 2027-01-01
+
+### Sequence
+
+- Added an optional total-duration target (`automation.totalSeconds`, whole seconds 1–1500, off by default) for AI storyboard allocation. It requires AI durations, is checked against the reachable totals for the current structure, duration range and fixed KEEP scenes (including gaps between allowed scene counts), and is enforced as the exact storyboard total by planning, the outline contract and parser, and Apply. The review header shows the target; unreachable targets and mismatched outline or review totals fail with a clear message.
+- Added a book-level template library (`templates`) with built-in **Character vignette**, **Product showcase** and **Ambient journey** templates plus custom templates saved from the current sequence. A template bundles the Creative Brief, Sequence Instructions and scene-count defaults; applying it preserves AI durations, AI directions, the total-duration target and the auto-run toggle. Templates are capped at 50, stored with the Writer book, and are not included in text drafts, Save work or History entries.
+- Added an explicit off-by-default **Auto-run outline without review** toggle (`automation.autoApply`). When a storyboard automation is active, the global Generate/Regenerate sequence action plans the outline, applies it immediately using the normal KEEP/Apply rules and notices, and then generates prompts; blocked plans, outline failures and cancellation stop without generating. Per-chunk Generate/Refine and manual **Plan storyboard** keep the review flow, and with all storyboard toggles off behavior is unchanged.
+- Drafts, Save work and History persist the new automation fields with backward-compatible defaults. Draft import strictly validates `totalSeconds` (null or whole 1–1500) and `autoApply` (boolean) without clamping.
+- Added Oelala adoption handoff notes in `docs/OELALA_HANDOFF.md`, recording the portable automation/outline JSON, directive, duration, template and `start_anchor` contracts without any Oelala code changes.
+
 ## 0.7.0 - 2027-01-01
 
 ### Sequence

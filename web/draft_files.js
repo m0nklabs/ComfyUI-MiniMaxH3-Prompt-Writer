@@ -1,4 +1,4 @@
-import { newSequence, newChunk, DEFAULT_DURATION_RANGE, MIN_CHUNK_DURATION, MAX_CHUNK_DURATION, DEFAULT_MAX_CHUNKS, MAX_SEQUENCE_CHUNKS, normalizeSequenceInstructions, validateChunkDirectives, normalizeAutomation, OUTLINE_MIN_SCENES, OUTLINE_MAX_SCENES, DEFAULT_AUTOMATION, DEFAULT_OUTLINE_INSTRUCTIONS } from "./sequence_state.js";
+import { newSequence, newChunk, DEFAULT_DURATION_RANGE, MIN_CHUNK_DURATION, MAX_CHUNK_DURATION, DEFAULT_MAX_CHUNKS, MAX_SEQUENCE_CHUNKS, normalizeSequenceInstructions, validateChunkDirectives, normalizeAutomation, OUTLINE_MIN_SCENES, OUTLINE_MAX_SCENES, OUTLINE_MAX_TOTAL_SECONDS, DEFAULT_AUTOMATION, DEFAULT_OUTLINE_INSTRUCTIONS } from "./sequence_state.js";
 
 const MODES = ["T2VA", "I2VA", "FL2VA", "L2VA", "Reference", "H3Image"];
 const RATIOS = ["1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9", "21:9"];
@@ -23,7 +23,7 @@ function draftDirectives(value, earlierIds) {
   if (value === undefined) return [];
   return validateChunkDirectives(value, earlierIds);
 }
-const AUTOMATION_KEYS = ["structure", "count", "min", "max", "durations", "directions"];
+const AUTOMATION_KEYS = ["structure", "count", "min", "max", "durations", "directions", "totalSeconds", "autoApply"];
 function outlineInstructionsText(value) {
   if (value === undefined) return DEFAULT_OUTLINE_INSTRUCTIONS;
   if (typeof value !== "string" || value.length > 32000) throw Error("Invalid Sequence outline instructions: expected text of at most 32000 characters.");
@@ -49,11 +49,18 @@ function sequenceAutomation(value) {
   const min = automationCount(value.min, "min", DEFAULT_AUTOMATION.min);
   const max = automationCount(value.max, "max", DEFAULT_AUTOMATION.max);
   if (min > max) throw Error(`Invalid Sequence automation range: min ${min} must not be larger than max ${max}.`);
-  for (const key of ["durations", "directions"])
+  for (const key of ["durations", "directions", "autoApply"])
     if (value[key] !== undefined && typeof value[key] !== "boolean") throw Error(`Invalid Sequence automation ${key}: expected true or false.`);
   const durations = value.durations === undefined ? DEFAULT_AUTOMATION.durations : value.durations;
   const directions = value.directions === undefined ? DEFAULT_AUTOMATION.directions : value.directions;
-  return normalizeAutomation({ structure, count, min, max, durations, directions });
+  const autoApply = value.autoApply === undefined ? DEFAULT_AUTOMATION.autoApply : value.autoApply;
+  let totalSeconds = DEFAULT_AUTOMATION.totalSeconds;
+  if (value.totalSeconds !== undefined) {
+    if (value.totalSeconds !== null && (!Number.isInteger(value.totalSeconds) || value.totalSeconds < 1 || value.totalSeconds > OUTLINE_MAX_TOTAL_SECONDS))
+      throw Error(`Invalid Sequence automation totalSeconds: expected a whole number from 1 to ${OUTLINE_MAX_TOTAL_SECONDS}, or null.`);
+    totalSeconds = value.totalSeconds;
+  }
+  return normalizeAutomation({ structure, count, min, max, durations, directions, totalSeconds, autoApply });
 }
 function draftLocked(value) {
   if (value === undefined) return false;

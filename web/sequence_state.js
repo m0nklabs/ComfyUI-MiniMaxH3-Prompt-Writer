@@ -63,8 +63,9 @@ export const MAX_SEQUENCE_CHUNKS = 100;
 
 export const OUTLINE_MIN_SCENES = 1;
 export const OUTLINE_MAX_SCENES = 12;
+export const OUTLINE_MAX_TOTAL_SECONDS = 1500;
 export const DEFAULT_AUTOMATION = Object.freeze({
-  structure: "keep", count: 4, min: 2, max: 8, durations: false, directions: false,
+  structure: "keep", count: 4, min: 2, max: 8, durations: false, directions: false, totalSeconds: null, autoApply: false,
 });
 export const DEFAULT_OUTLINE_INSTRUCTIONS = `Break the story into a scene sequence for AI prompt writing. Follow the Creative Brief closely and preserve its explicit events and timing. Use the supplied structure, duration and direction controls: fill only the parts the operator enabled, and leave untoggled fields untouched.
 Write each new scene direction in English as a concise, concrete, filmable development for that scene, without adding story, people, consequential props, locations or motivations. Honor kept scenes as fixed evidence and fit new scenes around their actual prompts and directions. Do not include media labels, pixel coordinates or H3 prompt formatting. Return only the JSON outline required by the contract.`;
@@ -78,7 +79,8 @@ export function normalizeAutomation(value) {
   let min = integer(source.min, DEFAULT_AUTOMATION.min);
   let max = integer(source.max, DEFAULT_AUTOMATION.max);
   if (min > max) { min = DEFAULT_AUTOMATION.min; max = DEFAULT_AUTOMATION.max; }
-  return { structure, count, min, max, durations: source.durations === true, directions: source.directions === true };
+  const totalSeconds = Number.isInteger(source.totalSeconds) && source.totalSeconds >= 1 && source.totalSeconds <= OUTLINE_MAX_TOTAL_SECONDS ? source.totalSeconds : null;
+  return { structure, count, min, max, durations: source.durations === true, directions: source.directions === true, totalSeconds, autoApply: source.autoApply === true };
 }
 export function normalizeOutlineInstructions(value) {
   return typeof value === "string" ? value.slice(0, 32000) : DEFAULT_OUTLINE_INSTRUCTIONS;

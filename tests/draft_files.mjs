@@ -155,7 +155,7 @@ test("older Sequence drafts without new fields normalize with defaults and legac
 test("Sequence drafts round-trip outline instructions, automation and chunk provenance",()=>{
   const state=newSequence();
   state.outlineInstructions="Custom storyboard instructions: keep the lantern motif.";
-  state.automation={structure:"range",count:6,min:3,max:9,durations:true,directions:true};
+  state.automation={structure:"range",count:6,min:3,max:9,durations:true,directions:true,totalSeconds:null,autoApply:false};
   state.chunks[0].locked=true; state.chunks[0].instructionSource="outline";
   addChunk(state); state.chunks[1].locked=false; state.chunks[1].instructionSource="manual";
   const draft=draftFile("sequence",state);
@@ -171,10 +171,10 @@ test("Sequence drafts round-trip outline instructions, automation and chunk prov
   assert.equal(draftFile("sequence",{...state,outlineInstructions:"x".repeat(32000)}).content.outlineInstructions.length,32000);
   const partial=value=>draftFile("sequence",{...newSequence(),automation:value}).content.automation;
   assert.deepEqual(partial({}),DEFAULT_AUTOMATION);
-  assert.deepEqual(partial({structure:"exact",count:7}),{structure:"exact",count:7,min:2,max:8,durations:false,directions:false});
-  assert.deepEqual(partial({durations:true}),{structure:"keep",count:4,min:2,max:8,durations:true,directions:false});
+  assert.deepEqual(partial({structure:"exact",count:7}),{structure:"exact",count:7,min:2,max:8,durations:false,directions:false,totalSeconds:null,autoApply:false});
+  assert.deepEqual(partial({durations:true}),{structure:"keep",count:4,min:2,max:8,durations:true,directions:false,totalSeconds:null,autoApply:false});
   assert.deepEqual(partial({structure:"range",count:12,min:12,max:12,durations:true,directions:true}),
-    {structure:"range",count:12,min:12,max:12,durations:true,directions:true});
+    {structure:"range",count:12,min:12,max:12,durations:true,directions:true,totalSeconds:null,autoApply:false});
   const legacyChunk=JSON.parse(JSON.stringify(draftFile("sequence",state)));
   delete legacyChunk.content.chunks[0].locked; delete legacyChunk.content.chunks[0].instructionSource;
   const legacyLoaded=parseDraft(JSON.stringify(legacyChunk)).content.chunks[0];
@@ -373,4 +373,36 @@ test("Sequence drafts validate frame anchors then omit them from exported and im
     [[{type:"frame_anchor",role:"first",asset:"asset-first",extra:1}],/frame_anchor/],
   ]) assert.throws(()=>parseDraft(JSON.stringify(rawDraft(directives))),pattern,JSON.stringify(directives));
   assert.doesNotThrow(()=>parseDraft(JSON.stringify(rawDraft([{type:"frame_anchor",role:"first",asset:"asset-first"}]))));
+});
+
+test("Sequence drafts round-trip duration targets and auto-apply without carrying a template library",()=>{
+  const state=newSequence();
+  state.automation={...DEFAULT_AUTOMATION,totalSeconds:30,autoApply:true};
+  const draft=draftFile("sequence",state);
+  assert.equal(draft.content.automation.totalSeconds,30);
+  assert.equal(draft.content.automation.autoApply,true);
+  const loaded=parseDraft(JSON.stringify(draft));
+  assert.equal(loaded.content.automation.totalSeconds,30);
+  assert.equal(loaded.content.automation.autoApply,true);
+  const partial=value=>draftFile("sequence",{...newSequence(),automation:value}).content.automation;
+  for(const automation of [partial({}),partial({structure:"exact",count:7})]) {
+    assert.equal(automation.totalSeconds,null);
+    assert.equal(automation.autoApply,false);
+  }
+  const base=()=>JSON.parse(JSON.stringify({format:"h3-writer-draft",version:1,kind:"sequence",content:{...newSequence(),media:[]}}));
+  const mutate=fn=>{ const value=base(); fn(value.content); return ()=>parseDraft(JSON.stringify(value)); };
+  for(const bad of [0,1501,1.5,"10",true,-5]) {
+    assert.throws(mutate(content=>{content.automation={...DEFAULT_AUTOMATION,totalSeconds:bad};}),/automation totalSeconds/,`totalSeconds ${JSON.stringify(bad)}`);
+  }
+  for(const bad of ["true",1,0,null]) {
+    assert.throws(mutate(content=>{content.automation={...DEFAULT_AUTOMATION,autoApply:bad};}),/automation autoApply/,`autoApply ${JSON.stringify(bad)}`);
+  }
+  assert.doesNotThrow(mutate(content=>{content.automation={...DEFAULT_AUTOMATION,totalSeconds:1500,autoApply:true};}));
+  const exported=draftFile("sequence",{...state,templates:[{id:"custom-one",name:"Lantern story"}]});
+  assert.equal(Object.hasOwn(exported,"templates"),false);
+  assert.equal(Object.hasOwn(exported.content,"templates"),false);
+  assert.equal(JSON.stringify(exported).includes('"templates"'),false);
+  const single=draftFile("single",{mode:"Reference",aspectRatio:"16:9",duration:10,brief:"Brief",prompt:"Prompt",instructions:null,templates:[{id:"custom-one"}]});
+  assert.equal(Object.hasOwn(single,"templates"),false);
+  assert.equal(Object.hasOwn(single.content,"templates"),false);
 });

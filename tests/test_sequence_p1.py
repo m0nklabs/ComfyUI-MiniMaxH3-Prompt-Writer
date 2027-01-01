@@ -41,7 +41,8 @@ def make_state(count=2, *, brief="A woman walks through the room.", default_dura
 
 
 def auto(structure="exact", **values):
-    result = {"structure": structure, "count": 3, "min": 2, "max": 8, "durations": True, "directions": True}
+    result = dict(DEFAULT_AUTOMATION)
+    result.update({"structure": structure, "count": 3, "min": 2, "max": 8, "durations": True, "directions": True})
     result.update(values)
     return result
 
@@ -64,7 +65,8 @@ class OutlineDefaultsTests(unittest.TestCase):
     def test_default_constants_match_the_contract(self):
         self.assertEqual(OUTLINE_MAX_SCENES, 12)
         self.assertEqual(DEFAULT_AUTOMATION, {"structure": "keep", "count": 4, "min": 2, "max": 8,
-                                              "durations": False, "directions": False})
+                                              "durations": False, "directions": False,
+                                              "totalSeconds": None, "autoApply": False})
         expected = (
             "Break the story into a scene sequence for AI prompt writing. Follow the Creative Brief closely and "
             "preserve its explicit events and timing. Use the supplied structure, duration and direction controls: "
@@ -163,7 +165,8 @@ class OutlineValidationTests(unittest.TestCase):
         state["automation"] = {"structure": "range", "min": 2, "max": 5}
         validated = validate_sequence(body(state))
         self.assertEqual(validated["automation"],
-                         {"structure": "range", "count": 4, "min": 2, "max": 5, "durations": False, "directions": False})
+                         {"structure": "range", "count": 4, "min": 2, "max": 5, "durations": False, "directions": False,
+                          "totalSeconds": None, "autoApply": False})
         for bad in ({"structure": "exact", "extra": 1}, {"structure": "bogus"}, {"count": 0}, {"count": 13},
                     {"count": True}, {"count": 2.5}, {"min": 5, "max": 4}, {"durations": "yes"},
                     {"directions": 0}, [], "exact", None):
@@ -838,7 +841,8 @@ class OutlineRouteTests(unittest.IsolatedAsyncioTestCase):
                                              {"duration": 5, "instruction": "She walks to the window."},
                                              {"keep_id": "c2"}])
         self.assertEqual(outline["automation"], {"structure": "keep", "count": 4, "min": 2, "max": 8,
-                                                 "durations": True, "directions": True})
+                                                 "durations": True, "directions": True,
+                                                 "totalSeconds": None, "autoApply": False})
         self.assertEqual(outline["duration_range"], {"min": 1, "max": 15})
         self.assertEqual(outline["total_seconds"], 25)
         self.assertEqual(outline["required_seconds"], 6)

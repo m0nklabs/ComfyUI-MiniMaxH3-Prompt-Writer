@@ -1,7 +1,9 @@
 import test from "node:test";
 import { audioWave, previewAsset, frameLabel, tabLayout, tabPage, tabWindow, workContents } from "../web/book_ui.js";
 import assert from "node:assert/strict";
-import { currentWork, newBook, freshWork, restoreChoice, mediaRefs, snapshot, fromSnapshot, fromTextDraft, matchingEntries } from "../web/writer_book.js";
+import { readFile } from "node:fs/promises";
+import { currentWork, newBook, freshWork, restoreChoice, mediaRefs, snapshot, fromSnapshot, fromTextDraft, matchingEntries, saveTemplateToBook, deleteTemplateFromBook } from "../web/writer_book.js";
+import { BUILTIN_TEMPLATES, TEMPLATE_LIMIT } from "../web/sequence_templates.js";
 import { createBookStorage } from "../web/book_storage.js";
 
 test("a narrow toolbar shows whole neighbors without hiding the active tab", () => {
@@ -573,4 +575,138 @@ test("overflow arrows page across every tab, without an extra step or cropped ne
       assert.equal(first,0);
     }
   }
+});
+
+const customTemplate = (overrides = {}) => ({
+  id:"custom-one", name:"Lantern story", brief:"A lantern crosses a dark square.",
+  instructions:"Keep the lantern in every scene.", structure:"range", count:5, min:3, max:7,
+  ...overrides,
+});
+
+test("new books carry an empty template library and saving normalizes templates", () => {
+  const b = book();
+  assert.deepEqual(b.templates,[]);
+  assert.deepEqual(saveTemplateToBook(b,customTemplate({name:"  Lantern story  "})),customTemplate());
+  assert.deepEqual(b.templates,[customTemplate()]);
+  const old = book();
+  delete old.templates;
+  assert.equal(saveTemplateToBook(old,customTemplate({id:"custom-old",name:"Old book story"})).id,"custom-old");
+  assert.deepEqual(old.templates.map(template=>template.id),["custom-old"]);
+  assert.throws(()=>saveTemplateToBook(b,null),{message:"This template is invalid."});
+  assert.throws(()=>saveTemplateToBook(b,customTemplate({id:"custom-bad",name:"Broken",brief:""})),{message:"This template is invalid."});
+  assert.deepEqual(b.templates.map(template=>template.id),["custom-one"]);
+});
+
+test("the book template library rejects duplicates against built-ins and enforces its limit", () => {
+  const b = book();
+  saveTemplateToBook(b,customTemplate());
+  assert.throws(()=>saveTemplateToBook(b,customTemplate({id:"custom-one"})),
+    {message:"A template with this identity already exists."});
+  assert.throws(()=>saveTemplateToBook(b,customTemplate({id:"custom-two"})),
+    {message:'A template named "Lantern story" already exists. Choose another name.'});
+  assert.throws(()=>saveTemplateToBook(b,customTemplate({id:"custom-name",name:"  lantern STORY "})),
+    {message:'A template named "lantern STORY" already exists. Choose another name.'});
+  assert.throws(()=>saveTemplateToBook(b,customTemplate({id:BUILTIN_TEMPLATES[0].id,name:"Fresh name"})),
+    {message:"A template with this identity already exists."});
+  assert.throws(()=>saveTemplateToBook(b,customTemplate({id:"custom-builtin-name",name:"product showcase"})),
+    {message:'A template named "product showcase" already exists. Choose another name.'});
+  assert.equal(b.templates.length,1);
+  const full = book();
+  for(let index=0;index<TEMPLATE_LIMIT;index++) {
+    saveTemplateToBook(full,customTemplate({id:`custom-${index}`,name:`Template ${index}`}));
+  }
+  assert.equal(full.templates.length,TEMPLATE_LIMIT);
+  assert.throws(()=>saveTemplateToBook(full,customTemplate({id:"custom-over",name:"Over the limit"})),
+    {message:`Templates are limited to ${TEMPLATE_LIMIT}. Delete one before saving another.`});
+  assert.equal(full.templates.length,TEMPLATE_LIMIT);
+});
+
+test("only custom templates can be deleted from the book", () => {
+  const b = book();
+  assert.equal(deleteTemplateFromBook(b,BUILTIN_TEMPLATES[0].id),false);
+  assert.equal(deleteTemplateFromBook(b,"missing"),false);
+  assert.equal(deleteTemplateFromBook(b,customTemplate().id),false);
+  saveTemplateToBook(b,customTemplate());
+  assert.equal(deleteTemplateFromBook(b,BUILTIN_TEMPLATES[0].id),false);
+  assert.equal(b.templates.length,1);
+  assert.equal(deleteTemplateFromBook(b,customTemplate().id),true);
+  assert.deepEqual(b.templates,[]);
+  assert.equal(deleteTemplateFromBook(b,customTemplate().id),false);
+  const old = book();
+  delete old.templates;
+  assert.equal(deleteTemplateFromBook(old,customTemplate().id),false);
+  assert.equal(old.templates,undefined);
+  const stray = book();
+  stray.templates=[customTemplate({id:BUILTIN_TEMPLATES[0].id})];
+  assert.equal(deleteTemplateFromBook(stray,BUILTIN_TEMPLATES[0].id),false);
+  assert.equal(stray.templates.length,1);
+});
+
+test("book templates survive storage round-trips and never enter work snapshots, Recent or Saved", async () => {
+  const local = store(), remote = book();
+  remote.templates = [customTemplate()];
+  const video = currentWork(remote), image = currentWork(remote,"image");
+  video.inSequence = true;
+  remote.recent = [snapshot(video,{uid,type:"sequence"})];
+  remote.saved = [snapshot(video,{uid,name:"Saved video"}),snapshot(image,{uid,name:"Saved image"})];
+  let sent;
+  const api = createBookStorage({storage:local, session:store(), uid, onError:assert.fail, onSaved:()=>{},
+    request:async ({action,book:target}) => {
+      if (action === "read") return {scope:"test",revision:1,book:structuredClone(remote)};
+      sent = structuredClone(target);
+      return {revision:2};
+    }});
+  const b = await api.open();
+  assert.deepEqual(b.templates,[customTemplate()]);
+  saveTemplateToBook(b,customTemplate({id:"custom-two",name:"Second story"}));
+  assert.equal(await api.write(b,true),true);
+  assert.deepEqual(sent.templates.map(template=>template.id),["custom-one","custom-two"]);
+  assert.equal(JSON.stringify({recent:sent.recent,saved:sent.saved}).includes('"templates"'),false);
+  const workSnapshot = snapshot(currentWork(b),{uid});
+  assert.equal(Object.hasOwn(workSnapshot,"templates"),false);
+  assert.equal(JSON.stringify(workSnapshot).includes('"templates"'),false);
+  const serverBook = structuredClone(sent);
+  let reads = 0;
+  const reopened = createBookStorage({storage:store(),uid,onError:assert.fail,request:async ({action}) => {
+    if (action === "read") { reads++; return {scope:"test",revision:2,book:structuredClone(serverBook)}; }
+    return {revision:3};
+  }});
+  const again = await reopened.open();
+  assert.deepEqual(again.templates.map(template=>template.id),["custom-one","custom-two"]);
+  assert.equal(reads,1);
+});
+
+test("the local recovery journal keeps book templates across reload", async () => {
+  const local = store(), remote = book();
+  remote.templates = [customTemplate()];
+  let resolveSave;
+  const connect = () => createBookStorage({storage:local, session:store(), uid, onError:assert.fail, onSaved:()=>{},
+    request:async ({action}) => {
+      if (action === "read") return {scope:"test",revision:1,book:structuredClone(remote)};
+      return new Promise(resolve=>{resolveSave=resolve;});
+    }});
+  const first = connect(), b = await first.open();
+  saveTemplateToBook(b,customTemplate({id:"custom-two",name:"Second story"}));
+  const saving = first.write(b,true);
+  const journal = JSON.parse(local.getItem("h3ps.book.profile.v2.pending.test"));
+  assert.deepEqual(journal.draft.templates.map(template=>template.id),["custom-one","custom-two"]);
+  const reopened = await connect().open();
+  assert.deepEqual(reopened.templates.map(template=>template.id),["custom-one","custom-two"]);
+  resolveSave({revision:2});
+  assert.equal(await saving,true);
+});
+
+test("the Writer workspace exposes and persists the book template library", async () => {
+  const workspace = await readFile(new URL("../web/writer_workspace.js", import.meta.url), "utf8");
+  const main = await readFile(new URL("../web/main.js", import.meta.url), "utf8");
+  assert.match(workspace,/book\.templates = normalizeTemplates\(book\.templates\)/);
+  assert.match(workspace,/templates:\(\) => normalizeTemplates\(book\?\.templates\)/);
+  assert.match(workspace,/saveTemplate\(template\)/);
+  assert.match(workspace,/Open Writer before saving a template\./);
+  assert.match(workspace,/saveTemplateToBook\(book,template\)/);
+  assert.match(workspace,/deleteTemplateFromBook\(book,id\)/);
+  assert.match(workspace,/if \(removed\) changed\(true\);/);
+  assert.match(main,/templates: \(\) => studio\.book\?\.templates\?\.\(\) \|\| \[\],/);
+  assert.match(main,/saveTemplate: \(template\) => studio\.book\?\.saveTemplate\?\.\(template\),/);
+  assert.match(main,/deleteTemplate: \(id\) => studio\.book\?\.deleteTemplate\?\.\(id\),/);
 });
