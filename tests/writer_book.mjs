@@ -316,6 +316,32 @@ test("Saved snapshots are immutable and brief-only templates do not keep media",
   assert.equal(matchingEntries(b,"saved","").length,0);
 });
 
+test("Sequence snapshots and History search include outline instructions and P1 fields", () => {
+  const b = book(), w = currentWork(b);
+  w.inSequence = true;
+  w.sequence.outlineInstructions = "STORYBOARD ONLY TOKEN";
+  w.sequence.automation = { structure:"exact", count:5, min:2, max:8, durations:true, directions:true };
+  w.sequence.chunks[0].locked = true;
+  w.sequence.chunks[0].instructionSource = "outline";
+  const entry = snapshot(w, { uid, name:"Sequence work" });
+  b.saved = [entry];
+  assert.equal(entry.sequence.outlineInstructions, "STORYBOARD ONLY TOKEN");
+  assert.deepEqual(entry.sequence.automation, { structure:"exact", count:5, min:2, max:8, durations:true, directions:true });
+  assert.deepEqual([entry.sequence.chunks[0].locked, entry.sequence.chunks[0].instructionSource], [true,"outline"]);
+  assert.deepEqual(matchingEntries(b, "saved", "storyboard only token").map(item => item.id), [entry.id]);
+  const restored = fromSnapshot(b, entry, uid);
+  assert.equal(restored.sequence.outlineInstructions, "STORYBOARD ONLY TOKEN");
+  assert.deepEqual(restored.sequence.automation, entry.sequence.automation);
+  assert.deepEqual([restored.sequence.chunks[0].locked, restored.sequence.chunks[0].instructionSource], [true,"outline"]);
+  restored.sequence.outlineInstructions = "edited";
+  restored.sequence.chunks[0].locked = false;
+  assert.equal(entry.sequence.outlineInstructions, "STORYBOARD ONLY TOKEN");
+  assert.equal(entry.sequence.chunks[0].locked, true);
+  const legacy = { ...entry, id:"legacy", sequence:{ ...entry.sequence, outlineInstructions:undefined, automation:undefined } };
+  assert.deepEqual(matchingEntries({ ...b, saved:[legacy, entry] }, "saved", "SEQUENCE WORK").map(item => item.id).sort(), ["legacy", entry.id].sort());
+  assert.deepEqual(matchingEntries({ ...b, saved:[legacy, entry] }, "saved", "storyboard only token").map(item => item.id), [entry.id]);
+});
+
 test("opening a Sequence JSON leaves both Single mode drafts in their original tab", async () => {
   const {draftFile,parseDraft} = await import("../web/draft_files.js");
   const b = book(), source = currentWork(b);

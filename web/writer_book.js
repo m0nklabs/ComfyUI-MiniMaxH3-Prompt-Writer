@@ -147,7 +147,7 @@ export function matchingEntries(book, section, query) {
     const sequence = item.sequence && typeof item.sequence === "object" ? item.sequence : null;
     const chunks = Array.isArray(sequence?.chunks) ? sequence.chunks : [];
     const haystack = [item.name,item.brief,item.prompt,item.mode,item.model,
-      ...(sequence ? [sequence.brief, sequence.instructions,
+      ...(sequence ? [sequence.brief, sequence.instructions, sequence.outlineInstructions,
         ...chunks.flatMap(chunk => [chunk?.instruction, chunk?.prompt, ...textOf(chunk?.directives)])] : []),
       ...(item.media || []).map(a => a.filename)].join("\n").toLowerCase();
     return words.every(w => haystack.includes(w));
