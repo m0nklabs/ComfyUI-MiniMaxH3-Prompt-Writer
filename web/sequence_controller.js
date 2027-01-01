@@ -1,5 +1,5 @@
 import { createSessionId } from "./compat.js";
-import { replacePrompt, sequenceInputs, missingReference } from "./sequence_state.js";
+import { replacePrompt, sequenceInputs, missingReference, normalizePlanPreview } from "./sequence_state.js";
 
 const OUTLINE_PHASES = { preparing: "Preparing…", planning: "Planning storyboard…", checking: "Checking…" };
 
@@ -18,13 +18,26 @@ export function createSequenceController({ state, snapshot, prepare, run, cancel
     get phase() { return phase; },
     async start(action = "missing", chunkId = null, instruction = "") {
       if (active) return;
-      const targets = state.chunks.filter(c => action === "all" || (action === "missing" ? !c.prompt.trim() || c.attention : c.id === chunkId));
+      if (state.planPreview != null) { state.planPreview = null; changed(); }
+      const requested = state.chunks.filter(c => action === "all" || (action === "missing" ? !c.prompt.trim() || c.attention : c.id === chunkId));
+      if (action === "generate" || action === "refine") {
+        const locked = requested.find(c => c.promptLocked === true);
+        if (locked) {
+          error(Object.assign(new Error(`Chunk ${state.chunks.indexOf(locked) + 1} has a locked prompt. Unlock the prompt before generating or refining it.`), { severity: "warning", chunkId: locked.id }));
+          return;
+        }
+      }
+      const skipped = action === "all" || action === "missing" ? requested.filter(c => c.promptLocked === true) : [];
+      if (skipped.length) {
+        error(Object.assign(new Error(`${skipped.length} locked prompt${skipped.length === 1 ? " was" : "s were"} skipped. Unlock ${skipped.length === 1 ? "it" : "them"} to regenerate.`), { severity: "warning" }));
+      }
+      const targets = skipped.length ? requested.filter(c => c.promptLocked !== true) : requested;
       if (!targets.length) return;
       const op = { id: createSessionId(), session, cancelled: false, sent: false };
       let expected, pending, stoppedForAttention = false;
       try {
         const broken = state.chunks.find(c => missingReference(c.instruction) ||
-          (missingReference(c.prompt) && (action === "refine" || !targets.includes(c))));
+          (missingReference(c.prompt) && (action === "refine" || !requested.includes(c))));
         if (broken || missingReference(instruction)) {
           const id = broken?.id || chunkId;
           const index = state.chunks.findIndex(c => c.id === id);
@@ -49,12 +62,18 @@ export function createSequenceController({ state, snapshot, prepare, run, cancel
             phase = event.phase === "planning" ? "Planning…" : "";
             progressChanged();
           }
+          if (event.type === "plan") {
+            const steps = Array.isArray(event.steps) ? event.steps.map(step =>
+              step && typeof step === "object" && !Array.isArray(step) ? { chunkId: step.chunk_id, progression: step.progression, ending: step.ending } : null) : [];
+            const next = normalizePlanPreview(steps, state.chunks.map(chunk => chunk.id));
+            if (state.planPreview !== next) { state.planPreview = next; changed(); }
+          }
           if (event.type === "chunk") {
             const chunk = state.chunks.find(c => c.id === event.chunk_id);
             if (!chunk || !pending.has(chunk.id) || typeof event.prompt !== "string" || !event.prompt.trim()) return;
             if (JSON.stringify(sequenceInputs(state)) !== expected) throw new Error("Sequence changed during generation. Your edits were kept.");
             if (chunk.prompt || chunk.attention) replacePrompt(chunk, event.prompt);
-            else chunk.prompt = event.prompt;
+            else { chunk.prompt = event.prompt; chunk.promptSource = "ai"; chunk.promptLocked = false; }
             if (event.attention) chunk.attention = event.attention;
             pending.delete(chunk.id);
             progress.delete(chunk.id);
