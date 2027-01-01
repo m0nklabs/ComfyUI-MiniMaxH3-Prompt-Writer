@@ -148,6 +148,8 @@ export function matchingEntries(book, section, query) {
     const chunks = Array.isArray(sequence?.chunks) ? sequence.chunks : [];
     const haystack = [item.name,item.brief,item.prompt,item.mode,item.model,
       ...(sequence ? [sequence.brief, sequence.instructions, sequence.outlineInstructions,
+        ...(Array.isArray(sequence.planPreview)
+          ? sequence.planPreview.flatMap(step => [step?.progression, step?.ending]).filter(value => typeof value === "string") : []),
         ...chunks.flatMap(chunk => [chunk?.instruction, chunk?.prompt, ...textOf(chunk?.directives)])] : []),
       ...(item.media || []).map(a => a.filename)].join("\n").toLowerCase();
     return words.every(w => haystack.includes(w));

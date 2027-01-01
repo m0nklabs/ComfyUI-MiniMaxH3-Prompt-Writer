@@ -1197,6 +1197,9 @@ function saveTextDraft() {
       state.chunks.forEach((c,i) => {
         c.additions.forEach(id => media.push(`Chunk ${i+1} reference: ${name(id)}`));
         c.exclusions.forEach(id => media.push(`Chunk ${i+1} excludes: ${name(id)}`));
+        (c.directives || []).forEach(directive => {
+          if (directive?.type === "frame_anchor") media.push(`Chunk ${i+1} ${directive.role} frame: ${name(directive.asset)}`);
+        });
       });
     }
     const profile = mode === "Reference" ? "reference" : mode === "H3Image" ? "image" : "standard";

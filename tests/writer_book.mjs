@@ -357,6 +357,37 @@ test("opening a Sequence JSON leaves both Single mode drafts in their original t
   assert.deepEqual(source,before);
 });
 
+test("Sequence JSON import preserves P2 maxChunks, plan preview, locks and provenance", async () => {
+  const {draftFile,parseDraft} = await import("../web/draft_files.js");
+  const {newSequence} = await import("../web/sequence_state.js");
+  const b = book(), state = newSequence();
+  state.maxChunks = 37;
+  state.chunks[0].instruction = "Imported locked direction";
+  state.chunks[0].instructionLocked = true;
+  state.chunks[0].instructionSource = "outline";
+  state.chunks[0].prompt = "Imported locked prompt";
+  state.chunks[0].promptSource = "ai";
+  state.chunks[0].promptLocked = true;
+  state.chunks[0].undoSource = ["manual"];
+  state.chunks[0].redoSource = ["ai"];
+  state.chunks[0].directives = [{ type:"frame_anchor", role:"first", asset:"asset-first" }, { type:"camera" }];
+  state.planPreview = [{ chunkId:state.chunks[0].id, progression:"Imported progression", ending:"Imported ending" }];
+  const encoded = draftFile("sequence", state);
+  const imported = fromTextDraft(b, parseDraft(JSON.stringify(encoded)), uid);
+  assert.equal(imported.inSequence, true);
+  assert.equal(imported.sequence.maxChunks, 37);
+  assert.deepEqual(imported.sequence.planPreview, [
+    { chunkId:imported.sequence.chunks[0].id, progression:"Imported progression", ending:"Imported ending" },
+  ]);
+  assert.notEqual(imported.sequence.planPreview[0].chunkId, state.chunks[0].id);
+  assert.deepEqual(imported.sequence.chunks.map(c => [c.instructionLocked, c.instructionSource, c.promptSource, c.promptLocked]),
+    [[true, "outline", "ai", true]]);
+  // Text drafts never carry live bindings or revision history.
+  assert.deepEqual(imported.sequence.chunks[0].undoSource, []);
+  assert.deepEqual(imported.sequence.chunks[0].redoSource, []);
+  assert.deepEqual(imported.sequence.chunks[0].directives, [{ type:"camera" }]);
+});
+
 test("Image Edit JSON enters its own tab without borrowing any existing attachment", async () => {
   const {draftFile,parseDraft}=await import("../web/draft_files.js");
   const encoded=draftFile("single",{mode:"H3Image",imageTask:"edit",duration:10,aspectRatio:"9:16",
