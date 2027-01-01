@@ -4451,6 +4451,9 @@ function createStudio() {
     root, icon, storage: localStorage, assets: () => studio.assets,
     get ownsWorkspace() { return Boolean(studio.book); },
     editingVideo: () => Boolean(studio.book) && !["H3Image","Music3"].includes(studio.mode),
+    templates: () => studio.book?.templates?.() || [],
+    saveTemplate: (template) => studio.book?.saveTemplate?.(template),
+    deleteTemplate: (id) => studio.book?.deleteTemplate?.(id),
     onPersist: () => studio.book?.changed(),
     isBusy: () => studio.requestBusy || Boolean(studio.book?.queue?.busy),
     snapshot: () => {

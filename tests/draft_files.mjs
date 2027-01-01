@@ -374,3 +374,35 @@ test("Sequence drafts validate frame anchors then omit them from exported and im
   ]) assert.throws(()=>parseDraft(JSON.stringify(rawDraft(directives))),pattern,JSON.stringify(directives));
   assert.doesNotThrow(()=>parseDraft(JSON.stringify(rawDraft([{type:"frame_anchor",role:"first",asset:"asset-first"}]))));
 });
+
+test("Sequence drafts round-trip duration targets and auto-apply without carrying a template library",()=>{
+  const state=newSequence();
+  state.automation={...DEFAULT_AUTOMATION,totalSeconds:30,autoApply:true};
+  const draft=draftFile("sequence",state);
+  assert.equal(draft.content.automation.totalSeconds,30);
+  assert.equal(draft.content.automation.autoApply,true);
+  const loaded=parseDraft(JSON.stringify(draft));
+  assert.equal(loaded.content.automation.totalSeconds,30);
+  assert.equal(loaded.content.automation.autoApply,true);
+  const partial=value=>draftFile("sequence",{...newSequence(),automation:value}).content.automation;
+  for(const automation of [partial({}),partial({structure:"exact",count:7})]) {
+    assert.equal(automation.totalSeconds,null);
+    assert.equal(automation.autoApply,false);
+  }
+  const base=()=>JSON.parse(JSON.stringify({format:"h3-writer-draft",version:1,kind:"sequence",content:{...newSequence(),media:[]}}));
+  const mutate=fn=>{ const value=base(); fn(value.content); return ()=>parseDraft(JSON.stringify(value)); };
+  for(const bad of [0,1501,1.5,"10",true,-5]) {
+    assert.throws(mutate(content=>{content.automation={...DEFAULT_AUTOMATION,totalSeconds:bad};}),/automation totalSeconds/,`totalSeconds ${JSON.stringify(bad)}`);
+  }
+  for(const bad of ["true",1,0,null]) {
+    assert.throws(mutate(content=>{content.automation={...DEFAULT_AUTOMATION,autoApply:bad};}),/automation autoApply/,`autoApply ${JSON.stringify(bad)}`);
+  }
+  assert.doesNotThrow(mutate(content=>{content.automation={...DEFAULT_AUTOMATION,totalSeconds:1500,autoApply:true};}));
+  const exported=draftFile("sequence",{...state,templates:[{id:"custom-one",name:"Lantern story"}]});
+  assert.equal(Object.hasOwn(exported,"templates"),false);
+  assert.equal(Object.hasOwn(exported.content,"templates"),false);
+  assert.equal(JSON.stringify(exported).includes('"templates"'),false);
+  const single=draftFile("single",{mode:"Reference",aspectRatio:"16:9",duration:10,brief:"Brief",prompt:"Prompt",instructions:null,templates:[{id:"custom-one"}]});
+  assert.equal(Object.hasOwn(single,"templates"),false);
+  assert.equal(Object.hasOwn(single.content,"templates"),false);
+});
