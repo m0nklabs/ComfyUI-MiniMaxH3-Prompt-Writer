@@ -19,6 +19,7 @@ from .sequence_output import validate_output, without_literals, duration_sentenc
 from .sequence_format import COMPACT_CONTRACT, validate_compact
 from .sequence_directives import (compile_directives, conflict_message, directive_error,
                                   directive_types, instruction_conflicts, validate_chunk_directives)
+from .sequence_outline import DEFAULT_OUTLINE_INSTRUCTIONS, is_keep_chunk, normalize_automation, OUTLINE_INSTRUCTIONS_MAX
 
 START_ANCHOR_EXCERPT_MAX = 1200
 
@@ -64,6 +65,22 @@ def validate_sequence(body: dict) -> dict:
     state["instructions"] = instructions
     if len(instructions) > 32000:
         invalid("Sequence Instructions are too long.")
+    if "outlineInstructions" in state:
+        outline_instructions = state["outlineInstructions"]
+        if not isinstance(outline_instructions, str):
+            invalid("Storyboard instructions must be text.")
+        if len(outline_instructions) > OUTLINE_INSTRUCTIONS_MAX:
+            invalid("Storyboard instructions are too long.")
+    else:
+        outline_instructions = DEFAULT_OUTLINE_INSTRUCTIONS
+    state["outlineInstructions"] = outline_instructions
+    if "automation" in state and state["automation"] is None:
+        invalid("Storyboard automation must be an object.")
+    try:
+        automation = normalize_automation(state.get("automation"))
+    except ValueError as error:
+        invalid(str(error))
+    state["automation"] = automation
     if state.get("aspectRatio") not in ASPECT_RATIOS:
         invalid("Select a supported aspect ratio.")
     low, high = 1, 15
@@ -96,6 +113,13 @@ def validate_sequence(body: dict) -> dict:
             invalid(f"Chunk duration must be between {low} and {high} seconds.")
         if any(not isinstance(c.get(k), str) for k in ("instruction", "prompt")):
             invalid("Chunk instructions and prompts must be text.")
+        if "locked" in c and not isinstance(c["locked"], bool):
+            invalid(f"Chunk {index + 1}: locked must be true or false.")
+        if "instructionSource" in c and (not isinstance(c["instructionSource"], str)
+                                         or c["instructionSource"] not in {"manual", "outline"}):
+            invalid(f'Chunk {index + 1}: instructionSource must be "manual" or "outline".')
+        c.setdefault("locked", False)
+        c.setdefault("instructionSource", "manual")
         if "attention" in c and (not isinstance(c["attention"], str) or len(c["attention"]) > 8000):
             invalid("Chunk attention must be a short text explanation.")
         for key in ("additions", "exclusions"):
@@ -111,7 +135,7 @@ def validate_sequence(body: dict) -> dict:
         invalid("References must be asset identities.")
     if any(state.get(k) is not None and not isinstance(state[k], str) for k in ("first", "last")):
         invalid("Frame assignments must be asset identities.")
-    if body.get("action") not in {"missing", "generate", "refine", "all"}:
+    if body.get("action") not in {"missing", "generate", "refine", "all", "outline"}:
         invalid("Unknown Sequence operation.")
     if not isinstance(body.get("operation_id"), str) or not body["operation_id"]:
         invalid("Sequence operation identity is required.")
@@ -119,6 +143,18 @@ def validate_sequence(body: dict) -> dict:
         invalid("The requested chunk no longer exists.")
     if body["action"] == "refine" and (not isinstance(body.get("instruction"), str) or not body["instruction"].strip()):
         invalid("Describe the refinement.")
+    if body["action"] == "outline":
+        keep_count = sum(1 for c in chunks if is_keep_chunk(c))
+        structure = automation["structure"]
+        if structure == "keep" and not automation["durations"] and not automation["directions"]:
+            invalid("Storyboard planning is off: Keep structure with AI scene durations and AI scene directions "
+                    "disabled would change nothing. Turn on a storyboard control first.")
+        if structure == "exact" and keep_count > automation["count"]:
+            invalid(f"Storyboard planning keeps {keep_count} fixed scenes, but Exact structure asks for exactly "
+                    f"{automation['count']}. Reduce KEEP scenes, raise the count, or choose another structure.")
+        if structure == "range" and keep_count > automation["max"]:
+            invalid(f"Storyboard planning keeps {keep_count} fixed scenes, but Range allows at most "
+                    f"{automation['max']}. Reduce KEEP scenes or raise the Range maximum.")
     for k in ("thinking", "unload_after"):
         if not isinstance(body.get(k, False), bool):
             invalid(f"{k} must be a boolean.")
