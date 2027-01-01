@@ -14,6 +14,7 @@ from .sequence_output import LABEL
 
 OUTLINE_MIN_SCENES = 1
 OUTLINE_MAX_SCENES = 12
+OUTLINE_MAX_TOTAL_SECONDS = 1500
 OUTLINE_INSTRUCTION_MAX = 4000
 OUTLINE_INSTRUCTIONS_MAX = 32000
 DEFAULT_MAX_CHUNKS = 24
@@ -28,9 +29,11 @@ DEFAULT_AUTOMATION = {
     "max": 8,
     "durations": False,
     "directions": False,
+    "totalSeconds": None,
+    "autoApply": False,
 }
 
-AUTOMATION_KEYS = ("structure", "count", "min", "max", "durations", "directions")
+AUTOMATION_KEYS = ("structure", "count", "min", "max", "durations", "directions", "totalSeconds", "autoApply")
 STRUCTURES = ("keep", "exact", "range")
 
 DEFAULT_OUTLINE_INSTRUCTIONS = """Break the story into a scene sequence for AI prompt writing. Follow the Creative Brief closely and preserve its explicit events and timing. Use the supplied structure, duration and direction controls: fill only the parts the operator enabled, and leave untoggled fields untouched.
@@ -103,6 +106,12 @@ def normalize_automation(value):
         elif key in {"count", "min", "max"}:
             if isinstance(item, bool) or not isinstance(item, int) or not OUTLINE_MIN_SCENES <= item <= OUTLINE_MAX_SCENES:
                 raise ValueError(f"Storyboard {key} must be a whole number from {OUTLINE_MIN_SCENES} to {OUTLINE_MAX_SCENES}.")
+        elif key == "totalSeconds":
+            if item is not None and (isinstance(item, bool) or not isinstance(item, int)
+                                     or not 1 <= item <= OUTLINE_MAX_TOTAL_SECONDS):
+                raise ValueError(
+                    f"Storyboard total duration must be a whole number from 1 to {OUTLINE_MAX_TOTAL_SECONDS} seconds, or null."
+                )
         elif not isinstance(item, bool):
             raise ValueError(f"Storyboard {key} must be true or false.")
         result[key] = item
@@ -126,6 +135,28 @@ def default_seconds(state):
         return value
     low, high = duration_bounds(state)
     return min(max(10, low), high)
+
+
+def target_range(state, automation=None):
+    """Reachable (minimum, maximum) storyboard total, or None without a target."""
+    automation = automation if automation is not None else _automation(state)
+    if automation.get("totalSeconds") is None:
+        return None
+    chunks = state.get("chunks") if isinstance(state, dict) else None
+    chunks = chunks if isinstance(chunks, list) else []
+    kept = [chunk for chunk in chunks if is_keep_chunk(chunk)]
+    keep_count = len(kept)
+    keep_total = sum(chunk["duration"] for chunk in kept)
+    low, high = duration_bounds(state)
+    structure = automation["structure"]
+    if structure == "keep":
+        new_min = new_max = max(0, len(chunks) - keep_count)
+    elif structure == "exact":
+        new_min = new_max = max(0, automation["count"] - keep_count)
+    else:
+        new_min = max(0, automation["min"] - keep_count)
+        new_max = max(0, automation["max"] - keep_count)
+    return keep_total + new_min * low, keep_total + new_max * high
 
 
 def required_seconds(brief):
@@ -169,6 +200,11 @@ def _check_target(state, automation, chunks):
     """Reject settings that leave no storyboard work or cannot hold the KEEP scenes."""
     keep_count = sum(1 for chunk in chunks if is_keep_chunk(chunk))
     structure = automation["structure"]
+    if automation["totalSeconds"] is not None and not automation["durations"]:
+        _error(
+            "total_duration_requires_durations",
+            "Turn on AI durations to use a total duration target.",
+        )
     if structure == "keep" and not automation["durations"] and not automation["directions"]:
         _error(
             "no_automation_target",
@@ -191,6 +227,19 @@ def _check_target(state, automation, chunks):
             keep_count=keep_count,
             maximum=automation["max"],
         )
+    target = target_range(state, automation)
+    if target is not None:
+        minimum, maximum = target
+        if automation["totalSeconds"] < minimum or automation["totalSeconds"] > maximum:
+            _error(
+                "target_unreachable",
+                f"The total duration target of {_number(automation['totalSeconds'])} seconds is not reachable: "
+                "with the current structure, duration range and fixed KEEP scenes, the storyboard can total "
+                f"{_number(minimum)}–{_number(maximum)} seconds. Adjust the target, scene count or duration range.",
+                target_total_seconds=automation["totalSeconds"],
+                minimum_total_seconds=minimum,
+                maximum_total_seconds=maximum,
+            )
     return keep_count
 
 
@@ -272,6 +321,11 @@ def _outline_contract(automation, low, high, required, scene_count):
         )
     else:
         lines.append("Preserve the brief's explicit event timing in the scene progression.")
+    if automation["totalSeconds"] is not None:
+        lines.append(
+            "The total duration of all scenes, including KEEP scenes, must be exactly "
+            f"{_number(automation['totalSeconds'])} seconds."
+        )
     return "\n".join(lines)
 
 
@@ -318,6 +372,8 @@ def _outline_payload(state, automation, low, high, default, keep_ids, required):
     }
     if required is not None:
         output_fields["minimum_total_seconds"] = required
+    if automation["totalSeconds"] is not None:
+        output_fields["target_total_seconds"] = automation["totalSeconds"]
     payload = {
         "brief": state["brief"],
         "automation": automation,
@@ -331,6 +387,8 @@ def _outline_payload(state, automation, low, high, default, keep_ids, required):
     }
     if required is not None:
         payload["required_seconds"] = required
+    if automation["totalSeconds"] is not None:
+        payload["target_total_seconds"] = automation["totalSeconds"]
     payload["output_fields"] = output_fields
     return payload
 
@@ -355,6 +413,14 @@ def assemble_outline(state, body):
                 maximum_seconds=maximum,
                 required_seconds=required,
             )
+    if automation["totalSeconds"] is not None and required is not None and automation["totalSeconds"] < required:
+        _error(
+            "timing_conflict",
+            f"The total duration target of {_number(automation['totalSeconds'])} seconds is below the brief's "
+            f"explicit event at {_number(required)} seconds from sequence start. Raise the target or adjust the brief.",
+            target_total_seconds=automation["totalSeconds"],
+            required_seconds=required,
+        )
     contract = _outline_contract(automation, low, high, required, len(chunks))
     instructions = state.get("outlineInstructions", DEFAULT_OUTLINE_INSTRUCTIONS)
     if not isinstance(instructions, str):
@@ -622,6 +688,14 @@ def parse_outline(text, state):
             "seconds from sequence start; the storyboard must cover that time.",
             total_seconds=total_seconds,
             required_seconds=required,
+        )
+    target = automation["totalSeconds"]
+    if target is not None and total_seconds != target:
+        _error(
+            "total_seconds",
+            f"The storyboard totals {total_seconds} seconds, but the total duration target is {_number(target)} seconds.",
+            total_seconds=total_seconds,
+            target_total_seconds=target,
         )
     return {
         "type": "outline",
