@@ -35,8 +35,14 @@ DEFAULT_OUTLINE_INSTRUCTIONS = """Break the story into a scene sequence for AI p
 Write each new scene direction in English as a concise, concrete, filmable development for that scene, without adding story, people, consequential props, locations or motivations. Honor kept scenes as fixed evidence and fit new scenes around their actual prompts and directions. Do not include media labels, pixel coordinates or H3 prompt formatting. Return only the JSON outline required by the contract."""
 
 # Explicit sequence-time references in the brief: MM:SS(.fff), N seconds/sec/s,
-# N minutes/min. Case-insensitive; fractional seconds are allowed.
+# N minutes/min, and compound minute-second phrases. Case-insensitive; fractional
+# seconds are allowed.
 _MINUTES_SECONDS = re.compile(r"(?<![\d:])(\d{1,3}):([0-5]\d)(?:\.(\d{1,3}))?(?![\d:])")
+_COMPOUND_MINUTES_SECONDS = re.compile(
+    r"(?<![\w.])(\d+(?:\.\d+)?)\s*(?:minutes?|mins?)[\s,]+(?:and\s+)?"
+    r"(\d+(?:\.\d+)?)\s*(?:seconds?|secs?|s)\b",
+    re.IGNORECASE,
+)
 _SECONDS_TEXT = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s*(?:seconds?|secs?|s)\b", re.IGNORECASE)
 _MINUTES_TEXT = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)\s*(?:minutes?|mins?)\b", re.IGNORECASE)
 
@@ -117,6 +123,8 @@ def required_seconds(brief):
         if fraction:
             value += int(fraction) / (10 ** len(fraction))
         values.append(value)
+    for match in _COMPOUND_MINUTES_SECONDS.finditer(brief):
+        values.append(float(match[1]) * 60 + float(match[2]))
     for pattern, scale in ((_MINUTES_TEXT, 60), (_SECONDS_TEXT, 1)):
         for match in pattern.finditer(brief):
             values.append(float(match[1]) * scale)

@@ -51,6 +51,7 @@ export function reviewFromOutline(state, outline) {
     scenes,
     automation,
     durationRange,
+    brief: typeof state?.brief === "string" ? state.brief : "",
     requiredSeconds: Number.isFinite(outline?.required_seconds) ? outline.required_seconds : null,
     totalSeconds,
   };
@@ -88,6 +89,9 @@ export function applyOutlineReview(state, review) {
   const currentAutomation = normalizeAutomation(state?.automation);
   if (JSON.stringify(automation) !== JSON.stringify(currentAutomation)) {
     throw Error("Storyboard settings changed since this outline was planned. Plan again.");
+  }
+  if (review.brief !== undefined && review.brief !== (typeof state?.brief === "string" ? state.brief : "")) {
+    throw Error("The Creative Brief changed since this outline was planned. Plan again.");
   }
   const byId = new Map(chunks.map(chunk => [chunk.id, chunk]));
   const currentKeep = chunks.filter(isKeepChunk);
@@ -131,6 +135,10 @@ export function applyOutlineReview(state, review) {
         throw Error("The storyboard no longer matches the current scene order. Plan again.");
       }
     });
+  }
+  const totalSeconds = scenes.reduce((sum, scene) => sum + (scene.keep ? byId.get(scene.keepId).duration : scene.duration), 0);
+  if (Number.isFinite(review.requiredSeconds) && totalSeconds < review.requiredSeconds) {
+    throw Error(`The storyboard totals ${totalSeconds} seconds, but the Creative Brief references an explicit event at ${review.requiredSeconds} seconds. Nothing was applied; increase the review durations or regenerate.`);
   }
   const droppedSet = new Set(chunks.filter(chunk => !keepSeen.has(chunk.id)).map(chunk => chunk.id));
   const clearedAnchors = [];

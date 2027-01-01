@@ -1122,5 +1122,51 @@ class OutlinePipelineFailureTests(unittest.TestCase):
         self.assertIn("Nothing was applied", str(error.exception))
 
 
+class CompoundTimingTests(unittest.TestCase):
+    BRIEF = "At 1 minute 30 seconds she leaves."
+
+    def test_required_seconds_recognizes_compound_minute_second_phrases(self):
+        cases = [
+            ("At 1 minute 30 seconds she leaves.", 90),
+            ("At 2 minutes and 5 seconds she leaves.", 125),
+            ("At 1.5 minutes 30 seconds she leaves.", 120),
+            ("At 1 min, 30 s she leaves.", 90),
+            ("At 1 minute 30 seconds, then at 2:10 she returns.", 130),
+        ]
+        for brief, expected in cases:
+            with self.subTest(brief=brief):
+                self.assertEqual(required_seconds(brief), expected)
+
+    def test_compound_time_rejects_impossible_settings_before_generation(self):
+        state = make_state(2, brief=self.BRIEF, default_duration=10,
+                           automation_value=auto(structure="exact", count=4, durations=True, directions=False))
+        request = outline_request(state)
+        validated = validate_sequence(request)
+        with self.assertRaises(ModelError) as error:
+            assemble_outline(validated, request)
+        self.assertEqual(error.exception.code, "INVALID_SEQUENCE_OUTLINE")
+        self.assertEqual(error.exception.details["stage"], "outline")
+        self.assertEqual(error.exception.details["reason"], "timing_conflict")
+        self.assertEqual(error.exception.details["required_seconds"], 90)
+        self.assertLess(error.exception.details["maximum_seconds"], 90)
+        self.assertIn("90 seconds", str(error.exception))
+        self.assertIn("Nothing was applied", str(error.exception))
+
+    def test_compound_time_rejects_an_outline_that_previously_passed_at_sixty_seconds(self):
+        state = make_state(2, brief=self.BRIEF, default_duration=10,
+                           automation_value=auto(structure="exact", count=8, durations=True, directions=False))
+        request = outline_request(state)
+        validated = validate_sequence(request)
+        outline = {"scenes": [{"duration": 10} for _ in range(8)]}
+        with self.assertRaises(ModelError) as error:
+            parse_outline(json.dumps(outline), validated)
+        self.assertEqual(error.exception.code, "INVALID_SEQUENCE_OUTLINE")
+        self.assertEqual(error.exception.details["stage"], "outline")
+        self.assertEqual(error.exception.details["reason"], "timing_conflict")
+        self.assertEqual(error.exception.details["required_seconds"], 90)
+        self.assertEqual(error.exception.details["total_seconds"], 80)
+        self.assertIn("Nothing was applied", str(error.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

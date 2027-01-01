@@ -288,3 +288,50 @@ test("Apply rejects stale, duplicated, unknown, misordered or invalid outlines w
     ],
   }, /outside the 2–2 range/);
 });
+
+test("Apply refuses review edits that shorten the outline below a required absolute time", () => {
+  const state = fixture();
+  state.brief = "Around 20 seconds she leaves.";
+  state.automation = { ...DEFAULT_AUTOMATION, structure: "keep", durations: true, directions: true };
+  const before = snapshot(state);
+  const review = reviewFromOutline(state, {
+    automation: state.automation,
+    duration_range: { min: 1, max: 15 },
+    scenes: [{ keep_id: "a" }, { duration: 12, instruction: "A new action" }, { keep_id: "c" }],
+    total_seconds: 22,
+    required_seconds: 20,
+  });
+  review.scenes[1].duration = 5;
+  assert.throws(() => applyOutlineReview(state, review), /totals 15 seconds.*20 seconds.*Nothing was applied/i);
+  assert.equal(JSON.stringify(state), JSON.stringify(before));
+
+  const shortenedKeep = fixture();
+  shortenedKeep.brief = "Around 20 seconds she leaves.";
+  shortenedKeep.automation = { ...DEFAULT_AUTOMATION, structure: "keep", durations: true, directions: true };
+  const keepReview = reviewFromOutline(shortenedKeep, {
+    automation: shortenedKeep.automation,
+    duration_range: { min: 1, max: 15 },
+    scenes: [{ keep_id: "a" }, { duration: 12, instruction: "A new action" }, { keep_id: "c" }],
+    total_seconds: 22,
+    required_seconds: 20,
+  });
+  shortenedKeep.chunks[0].duration = 2;
+  const shortenedBefore = snapshot(shortenedKeep);
+  assert.throws(() => applyOutlineReview(shortenedKeep, keepReview), /20 seconds/);
+  assert.equal(JSON.stringify(shortenedKeep), JSON.stringify(shortenedBefore));
+
+  const changedBrief = fixture();
+  changedBrief.brief = "Around 20 seconds she leaves.";
+  changedBrief.automation = { ...DEFAULT_AUTOMATION, structure: "keep", durations: true, directions: true };
+  const briefReview = reviewFromOutline(changedBrief, {
+    automation: changedBrief.automation,
+    duration_range: { min: 1, max: 15 },
+    scenes: [{ keep_id: "a" }, { duration: 12, instruction: "A new action" }, { keep_id: "c" }],
+    total_seconds: 22,
+    required_seconds: 20,
+  });
+  changedBrief.brief = "Around 30 seconds she leaves.";
+  const briefBefore = snapshot(changedBrief);
+  assert.throws(() => applyOutlineReview(changedBrief, briefReview), /Creative Brief changed/);
+  assert.equal(JSON.stringify(changedBrief), JSON.stringify(briefBefore));
+});
