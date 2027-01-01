@@ -786,10 +786,10 @@ test("directive conflicts follow the shared phrase sets and ignore negated reque
     "camera move","camera moves","camera movement","camera motion","camera pan","camera pans","camera panning","camera tilt","camera tilts","camera tilting","camera zoom","camera zooms","camera zooming","camera dolly","camera track","camera tracks","camera tracking","camera orbit","camera orbits","camera orbiting","camera crane","camera cranes","camera push","camera pushes","camera pushing","camera pull","camera pulls","camera pulling",
     "Pan left slowly","pans","panning","zoom in","zooms","zooming","tilt up","tilts","tilting","dolly back","orbit","orbits","orbiting","handheld shot","whip pan","whip pans","push-in on her","pull-out slowly","tracking shot","crane shot",
   ]) assert.ok(directiveConflict("camera",sentence),sentence);
-  for(const sentence of ["Static camera","no panning","not panning","do not zoom in","never use a camera move","without a dolly","avoid handheld","don't tilt","no slow zoom","no camera movement"]) assert.equal(directiveConflict("camera",sentence),null,sentence);
+  for(const sentence of ["Static camera","no panning","not panning","do not zoom in","never use a camera move","without a dolly","avoid handheld","don't tilt","no slow zoom","no camera movement","The camera doesn't pan","The camera isn't tilting","The camera won't zoom","The camera can't dolly","The camera cannot pan"]) assert.equal(directiveConflict("camera",sentence),null,sentence);
   assert.ok(directiveConflict("camera","no wait then quickly pan"));
   for(const sentence of ["Hard cut to the door","jump cut","match cut","cut to the window","scene change","scene transition","dissolve","wipe","crossfade","cuts","cutting"]) assert.ok(directiveConflict("shots",sentence),sentence);
-  for(const sentence of ["no cuts","not a cut","never use a hard cut","no use a hard cut","do not cut","don't crossfade","without dissolve","avoid a jump cut","no cut"]) assert.equal(directiveConflict("shots",sentence),null,sentence);
+  for(const sentence of ["no cuts","not a cut","never use a hard cut","no use a hard cut","do not cut","don't crossfade","without dissolve","avoid a jump cut","no cut","She doesn't cut away","It isn't a jump cut"]) assert.equal(directiveConflict("shots",sentence),null,sentence);
   assert.ok(directiveConflict("start_anchor","Hard cut"));
   assert.equal(directiveConflict("dialogue","Hard cut"),null);
   assert.equal(directiveConflict("camera","Hard cut"),null);

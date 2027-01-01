@@ -321,6 +321,18 @@ test("Sequence History and Save work are wired through the Sequence header and o
     assert.equal(toggle.parentElement === toolbar, false);
     assert.match(toggle.textContent, /History/);
 
+    // The Sequence header is resolved on every mount: replacing the workspace
+    // markup must not leave the controls attached to a detached header.
+    const replacement = dom.createElement("section");
+    replacement.className = "h3ps-sequence-output";
+    replacement.innerHTML = `<header><strong>Generated sequence</strong><span data-seq-count>2 chunks</span>
+      <button type="button" data-seq-action="reader"></button><button type="button" data-seq-action="copy-all"></button></header>`;
+    q(".h3ps-sequence-output").replaceWith(replacement);
+    history.sync();
+    assert.equal(toggle.parentElement, q(".h3ps-sequence-output>header"));
+    assert.equal(save.parentElement, q(".h3ps-sequence-output>header"));
+    assert.equal(toggle.parentElement === toolbar, false);
+
     history.open("saved");
     assert.equal(q(".h3ps-history").hidden, false);
     assert.equal(root.classList.contains("is-history-open"), true);

@@ -31,9 +31,13 @@ def duration_sentence(duration):
 def _duration_problem(region, duration, where):
     expected = duration_sentence(duration)
     region = region.lstrip()
+    matches = list(DURATION_TEXT.finditer(without_literals(region)))
     if region.startswith(expected) and (len(region) == len(expected) or region[len(expected)].isspace()):
+        if len(matches) > 1:
+            return (f"{where} states the duration statement more than once; "
+                    f"keep exactly one {expected!r} there")
         return None
-    match = DURATION_TEXT.search(region)
+    match = matches[0] if matches else None
     if match and match.start() == 0:
         if match[0] != expected:
             return (f"{where} states the duration statement {match[0]!r} but this chunk is {duration:g} seconds; "
@@ -62,38 +66,35 @@ def compact_duration_problem(description, duration):
     return _duration_problem(text, duration, "the start of the Compact description")
 
 
-def strip_duration_statement(prompt, mode, output_format="official"):
-    """Remove any duration sentence at the canonical spot so repair may only fix it.
+DURATION_STATEMENT = re.compile(r"(?<![A-Za-z0-9])Duration: \d+ seconds?\.(?=[ \t\r\n]|$)")
 
-    Used by content-preservation checks: adding or replacing the duration statement
-    never counts as a narrative content change. Only a sentence at the canonical
-    position is removed; quoted or prose duration mentions elsewhere stay.
+
+def _strip_duration_statements(region):
+    """Remove standalone duration sentences outside literals from one prose region."""
+    masked = without_literals(region)
+    for match in reversed(list(DURATION_STATEMENT.finditer(masked))):
+        region = region[:match.start()] + region[match.end():]
+    return region
+
+
+def strip_duration_statement(prompt, mode, output_format="official"):
+    """Ignore standalone duration statements so repair may fix only that sentence.
+
+    Used by content-preservation checks: adding, replacing, moving or removing the
+    duration statement never counts as a narrative content change. Quoted or
+    dialogue duration text stays part of the content. Validation separately
+    requires exactly one canonical sentence at the place the guide prescribes.
     """
-    pattern = re.compile(r"Duration: \d+ seconds?\.(?=[ \t\r\n]|$)")
     if output_format == "compact":
         sound = re.search(r"(?mi)^[ \t]*overall_soundscape[ \t]*:", prompt)
         prefix = prompt[:sound.start()] if sound else prompt
         suffix = prompt[sound.start():] if sound else ""
-        head = re.match(r"(\s*(?:\[Shot 1\]\s*)?)", prefix)
-        body = prefix[head.end():]
-        match = pattern.match(body)
-        return head[0] + body[match.end():] + suffix if match else prompt
+        return _strip_duration_statements(prefix) + suffix
     field = "detailed_description" if mode == "Reference" else "integrated_multimodal_description"
     match = re.search(r"(?ms)(^\s*" + field + r"\s*:[ \t]*)(.*?)(?=^\s*overall_soundscape\s*:|\Z)", prompt)
     if not match:
         return prompt
-    body = match[2]
-    first = body.find("[Shot 1]")
-    if first < 0:
-        return prompt
-    after = first + len("[Shot 1]")
-    tail = body[after:]
-    leading = len(tail) - len(tail.lstrip())
-    stripped = pattern.match(tail[leading:])
-    if not stripped:
-        return prompt
-    end = after + leading + stripped.end()
-    return prompt[:match.start(2)] + body[:after + leading] + body[end:] + prompt[match.end(2):]
+    return prompt[:match.start(2)] + _strip_duration_statements(match[2]) + prompt[match.end(2):]
 
 
 def validate_output(prompt, mode, duration, assets=None, directives=None):

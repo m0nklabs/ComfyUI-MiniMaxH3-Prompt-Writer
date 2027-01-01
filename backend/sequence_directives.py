@@ -31,8 +31,12 @@ START_ANCHOR = "start_anchor"
 TOGGLE_TYPES = ("camera", "shots", "dialogue", "music", "text", "end_hold")
 DIRECTIVE_TYPES = (START_ANCHOR,) + TOGGLE_TYPES
 
-NEGATIONS = ("no", "not", "never", "without", "don't", "avoid")
-NEGATION_RE = re.compile(r"(?i)\b(?:no|not|never|without|don't|avoid)\b")
+NEGATIONS = ("no", "not", "never", "without", "avoid",
+             "don't", "doesn't", "isn't", "aren't", "wasn't", "weren't", "won't", "can't", "cannot",
+             "couldn't", "shouldn't", "wouldn't", "didn't")
+NEGATION_RE = re.compile(r"(?i)\b(?:no|not|never|without|avoid|"
+                         r"don'?t|doesn'?t|isn'?t|aren'?t|wasn'?t|weren'?t|won'?t|can'?t|cannot|"
+                         r"couldn'?t|shouldn'?t|wouldn'?t|didn'?t)\b")
 
 CUT_PATTERN = re.compile(
     r"(?i)\b(?:hard\s+cut|jump\s+cut|match\s+cut|scene\s+change|scene\s+transition|"

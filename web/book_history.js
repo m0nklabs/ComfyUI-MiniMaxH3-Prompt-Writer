@@ -68,7 +68,6 @@ export function createBookHistory(ctx) {
   // Keep the original label, toolbar, Undo and editor exactly where the host
   // put them. On narrow screens follow its separate mobile label instead.
   const toolbar = q(".h3ps-output-toolbar"), mobile = q(".h3ps-output-mobile-toolbar");
-  const sequenceHeader = q(".h3ps-sequence-output>header");
   const copyButton = q("[data-copy]");
   const heading = document.createElement("span"), tabs = q(".h3ps-tabline");
   heading.className = "h3ps-history-heading";
@@ -86,7 +85,10 @@ export function createBookHistory(ctx) {
   const compact = window.matchMedia("(max-width:920px)");
   const narrow = () => compact.matches;
   function mount(shown) {
-    if (shown && sequenceActive() && sequenceHeader) {
+    // Resolve the Sequence header on every mount: the Sequence workspace may
+    // not exist yet when History is created, or may replace its own markup.
+    const sequenceHeader = shown && sequenceActive() ? q(".h3ps-sequence-output>header") : null;
+    if (sequenceHeader) {
       mobile.setAttribute("aria-hidden","true");
       if (heading.parentElement !== toolbar || tabs.parentElement !== toolbar) {
         toolbar.firstElementChild.after(heading,tabs);

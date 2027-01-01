@@ -37,6 +37,7 @@ class DurationContractTests(unittest.TestCase):
             official("[Shot 1] She walks."),
             official("[Shot 1] Duration: 8 seconds. She walks."),
             official("[Shot 1] She walks. Duration: 10 seconds."),
+            official("[Shot 1] Duration: 10 seconds. She walks. Duration: 10 seconds."),
             official('[Shot 1] "Duration: 10 seconds." She walks.'),
             official("[Shot 1] She says <d>Duration: 10 seconds.</d> She walks."),
             "integrated_multimodal_description: [Shot 1] She walks.\n\n"
@@ -78,6 +79,7 @@ class DurationContractTests(unittest.TestCase):
             compact("Duration: 8 seconds. She walks."),
             compact("[Shot 1] She walks."),
             compact("She walks. Duration: 10 seconds."),
+            compact("Duration: 10 seconds. She walks. Duration: 10 seconds."),
             compact('"Duration: 10 seconds." She walks.'),
             compact("[Shot 1] She says <d>Duration: 10 seconds.</d>"),
         ]
@@ -120,7 +122,8 @@ class DurationContractTests(unittest.TestCase):
                 content = repair["messages"][-1]["content"]
                 self.assertIn("duration statement", content)
                 self.assertIn('"Duration: 10 seconds."', content)
-                self.assertIn("add or replace only", content)
+                self.assertIn("appear exactly once", content)
+                self.assertIn("add, replace, move or remove only", content)
                 if output_format == "compact":
                     self.assertIn("Compact description", content)
                 else:
@@ -138,8 +141,29 @@ class DurationContractTests(unittest.TestCase):
         preserve_content(compact("She walks."), compact("Duration: 10 seconds. She walks."), "T2VA", "compact")
         preserve_content(compact("Duration: 8 seconds. She walks."), compact("Duration: 10 seconds. She walks."), "T2VA", "compact")
         preserve_content(compact("[Shot 1] She walks."), compact("[Shot 1] Duration: 10 seconds. She walks."), "T2VA", "compact")
+        misplaced = official("[Shot 1] She walks. Duration: 10 seconds.")
+        moved = official("[Shot 1] Duration: 10 seconds. She walks.")
+        preserve_content(misplaced, moved, "T2VA")
+        preserve_content(compact("She walks. Duration: 10 seconds."), compact("Duration: 10 seconds. She walks."), "T2VA", "compact")
+        with self.assertRaises(ModelError):
+            preserve_content(misplaced, official("[Shot 1] She runs. Duration: 10 seconds."), "T2VA")
         with self.assertRaises(ModelError):
             preserve_content(compact("She walks."), compact("Duration: 10 seconds. She runs."), "T2VA", "compact")
+
+    def test_duplicate_duration_statement_is_rejected_as_repairable(self):
+        cases = [
+            (official("[Shot 1] Duration: 10 seconds. She walks. Duration: 10 seconds."), "official"),
+            (compact("Duration: 10 seconds. She walks. Duration: 10 seconds."), "compact"),
+            (compact("[Shot 1] Duration: 10 seconds. She walks. Duration: 10 seconds."), "compact"),
+        ]
+        for prompt, output_format in cases:
+            with self.subTest(prompt=prompt[:90]):
+                with self.assertRaises(ModelError) as error:
+                    plain_chunk_prompt(prompt, "T2VA", 10, [], output_format)
+                self.assertEqual(error.exception.code, "INVALID_SEQUENCE_PROMPT")
+                self.assertTrue(error.exception.details["repairable"])
+                self.assertIn("duration statement", error.exception.details["contract_failure"])
+                self.assertIn("more than once", error.exception.details["contract_failure"])
 
     def test_attention_message_explains_the_duration_statement_contract(self):
         for output_format in ("official", "compact"):
@@ -402,11 +426,18 @@ class DirectiveValidationTests(unittest.TestCase):
             ("camera", "Without a handheld look."),
             ("camera", "She does not use a push-in."),
             ("camera", "No tracking shot, no crane shot."),
+            ("camera", "The camera doesn't pan."),
+            ("camera", "The camera isn't tilting."),
+            ("camera", "The camera won't zoom."),
+            ("camera", "The camera can't dolly."),
+            ("camera", "The camera cannot pan."),
             ("shots", "No cuts."),
             ("shots", "No hard cut, no jump cut, no dissolve."),
             ("shots", "Without any cuts or transitions."),
             ("shots", "Don't cut to another angle."),
             ("shots", "Do not wipe or crossfade."),
+            ("shots", "She doesn't cut away."),
+            ("shots", "It isn't a jump cut."),
             ("start_anchor", "No cut; open from the window."),
         ]
         for kind, instruction in cases:
@@ -619,6 +650,29 @@ class DurationFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(calls), 2)
         self.assertFalse(any(event["type"] == "error" for event in events))
         self.assertEqual(helper.releases, ["lease"])
+
+    async def test_misplaced_duration_is_moved_once_and_accepted(self):
+        for output_format in ("official", "compact"):
+            with self.subTest(output_format=output_format):
+                helper, services, calls, unloads = self.harness()
+                misplaced = (official("[Shot 1] She walks toward the window. Duration: 10 seconds.")
+                             if output_format == "official"
+                             else compact("She walks toward the window. Duration: 10 seconds."))
+                repaired = (official("[Shot 1] Duration: 10 seconds. She walks toward the window.")
+                            if output_format == "official"
+                            else compact("Duration: 10 seconds. She walks toward the window."))
+                state = draft(1)
+                state["outputFormat"] = output_format
+                events = await self.execute(
+                    state, services,
+                    lambda item: repaired if item.get("sequence_stage") == "repair" else misplaced)
+                chunks = [event for event in events if event["type"] == "chunk"]
+                self.assertEqual(len(chunks), 1)
+                self.assertEqual(chunks[0]["prompt"], repaired)
+                self.assertEqual(chunks[0]["repair"], "applied")
+                self.assertNotIn("attention", chunks[0])
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(unloads, ["batch"])
 
     async def test_refined_output_requires_duration_and_old_stored_prompt_stays_untouched(self):
         helper, services, calls, _ = self.harness()

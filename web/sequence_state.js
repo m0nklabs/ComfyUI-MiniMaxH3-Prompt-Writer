@@ -151,7 +151,9 @@ const CAMERA_MOTION_PATTERN = new RegExp(`\\b(?:${phrasePattern([
   "pan", "pans", "panning", "zoom", "zooms", "zooming", "dolly", "tracking shot", "crane shot",
   "orbit", "orbits", "orbiting", "tilt", "tilts", "tilting", "handheld", "whip pan", "whip pans", "push-in", "pull-out",
 ])})\\b`, "gi");
-const NEGATION_WORDS = new Set(["no", "not", "never", "without", "don't", "avoid"]);
+const NEGATION_WORDS = new Set(["no", "not", "never", "without", "avoid",
+  "don't", "doesn't", "isn't", "aren't", "wasn't", "weren't", "won't", "can't", "cannot",
+  "couldn't", "shouldn't", "wouldn't", "didn't"]);
 function negatedBefore(text, index) {
   const tokens = text.slice(0, index).toLowerCase().replace(/’/g, "'").match(/[\p{L}\p{N}]+(?:['’][\p{L}]+)*/gu) || [];
   return tokens.slice(-3).some(token => NEGATION_WORDS.has(token));

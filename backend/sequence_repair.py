@@ -57,15 +57,16 @@ def assemble_repair(item, prompt, failure):
                "media_manifest": item["input"]["media_manifest"]}
     request["sequence_stage"] = "repair"
     sentence = duration_sentence(item["input"]["duration_seconds"])
-    duration_rule = (f'Exception for the duration statement: if the validator reports a missing or wrong duration statement, '
-                     f'add or replace only the canonical sentence "{sentence}" immediately after [Shot 1] in the narrative; '
-                     "keep every other narrative word unchanged.")
+    duration_rule = (f'Exception for the duration statement: when the validator reports a missing, misplaced, duplicate or wrong duration statement, '
+                     f'make the canonical sentence "{sentence}" appear exactly once immediately after [Shot 1] in the narrative; '
+                     "add, replace, move or remove only that duration sentence and keep every other narrative word unchanged.")
     if compact:
         request["messages"] = [{"role": "system", "content": COMPACT_CONTRACT}, {"role": "user", "content":
             "This is the only format correction attempt. Remove official section headings from the original prompt. "
             "Keep all scene descriptions, dialogue, timing, sound, camera intent and style verbatim. Do not plan, add content, or rewrite the scene. "
             + duration_rule.replace("immediately after [Shot 1] in the narrative",
-                                    "at the start of the Compact description, or immediately after an opening [Shot 1]") + " "
+                                    "at the start of the Compact description, or immediately after an opening [Shot 1]")
+            .replace("narrative word unchanged", "description word unchanged") + " "
             "Keep overall_soundscape and non_diegetic_music as the final two fields, with their content unchanged. Return the full Compact prompt.\n" + json.dumps(payload, ensure_ascii=False)}]
         return request
     request["messages"] = _guide_messages(mode, "") + [{"role": "user", "content":
@@ -83,9 +84,9 @@ def assemble_repair(item, prompt, failure):
 def preserve_content(original, candidate, mode, output_format="official", duration=None):
     """Contract repair may edit bindings, task metadata and the duration statement, never the scene.
 
-    ``duration`` is accepted for callers that know the expected value; the canonical
-    duration statement is stripped from both sides so adding or replacing only that
-    sentence never counts as a narrative content change.
+    ``duration`` is accepted for callers that know the expected value; standalone
+    duration statements are stripped from both sides so adding, replacing, moving or
+    removing only that sentence never counts as a narrative content change.
     """
     original = strip_duration_statement(original, mode, output_format)
     candidate = strip_duration_statement(candidate, mode, output_format)
