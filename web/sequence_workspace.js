@@ -97,6 +97,8 @@ export function createSequenceWorkspace(host) {
       max: clamp(field("[data-outline-max]").value, current.max),
       durations: field("[data-outline-durations]").checked,
       directions: field("[data-outline-directions]").checked,
+      totalSeconds: current.totalSeconds,
+      autoApply: current.autoApply,
     };
     if (next.min > next.max) {
       if (el?.matches?.("[data-outline-min]")) next.max = next.min;
