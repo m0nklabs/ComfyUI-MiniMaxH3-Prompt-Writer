@@ -7,8 +7,15 @@ import { DEFAULT_SEQUENCE_INSTRUCTIONS, COMPACT_SEQUENCE_INSTRUCTIONS, LEGACY_SE
 import { createSequenceController } from "../web/sequence_controller.js";
 import { createSequenceWorkspace, displaySeparator, parseSeparator } from "../web/sequence_workspace.js";
 import { DEFAULT_AUTOMATION, DEFAULT_OUTLINE_INSTRUCTIONS } from "../web/sequence_outline.js";
+import { BUILTIN_TEMPLATES, TEMPLATE_LIMIT } from "../web/sequence_templates.js";
 
 const deferred = () => { let resolve; const promise=new Promise(r=>resolve=r); return {promise,resolve}; };
+const deferredWithReject = () => { let resolve,reject; const promise=new Promise((res,rej)=>{resolve=res;reject=rej;}); return {promise,resolve,reject}; };
+const customTemplate = (overrides = {}) => ({
+  id: "custom-one", name: "Lantern story", brief: "A lantern crosses a dark square.",
+  instructions: "Keep the lantern in every scene.", structure: "range", count: 5, min: 3, max: 7,
+  ...overrides,
+});
 const main=await readFile(new URL("../web/main.js",import.meta.url),"utf8");
 const transport=await readFile(new URL("../web/api/sequence.js",import.meta.url),"utf8");
 const transportContext=vm.createContext({TextDecoder,Uint8Array,readApiResponse:()=>{throw Error("HTTP failure");}});
@@ -276,6 +283,13 @@ async function sequenceFixture(overrides = {}) {
   const assets=[{id:"a",type:"image",reference:"<Picture 7>"},{id:"b",type:"image",reference:"<Picture 8>"},{id:"v",type:"video",reference:"<Video 9>"},{id:"n",type:"image",status:"needs_edit",reference:null}];
   root.innerHTML=`<div class="h3ps-workspace"><div class="h3ps-input-panel"><div data-video-inputs><div class="h3ps-section-actions"><div data-clear-control><button data-draft-save></button></div></div><div data-h3ps-media>${assets.map(a=>`<div tabindex="0" data-asset-id="${a.id}"><button data-media-tag="${a.reference || ''}">${a.reference || ''}</button></div>`).join("")}</div></div></div><div class="h3ps-output-panel"><textarea data-output>Single unchanged</textarea></div></div><footer class="h3ps-footer"><button data-generate><span data-generate-label></span></button></footer>`;
   const errors=[],requests=[],copies=[];
+  const { templates: templatesOverride, ...hostOverrides } = overrides;
+  const templateList = Array.isArray(templatesOverride) ? templatesOverride : null;
+  const templateHost = templateList ? {
+    templates: () => templateList,
+    saveTemplate: async template => { templateList.push(template); },
+    deleteTemplate: async id => { const index=templateList.findIndex(item=>item.id===id); if(index>=0) templateList.splice(index,1); },
+  } : typeof templatesOverride === "function" ? { templates: templatesOverride } : {};
   const {insertReferenceAtCaret:sharedInsert}=await import("../web/compat.js");
   const insertReferenceAtCaret=(...args)=>{
     const prior=globalThis.Event;globalThis.Event=window.Event;
@@ -284,7 +298,7 @@ async function sequenceFixture(overrides = {}) {
   const workspace=createSequenceWorkspace({root,storage:window.localStorage,assets:()=>assets,icon:()=>"",isBusy:()=>false,
     snapshot:()=>({model_id:"current-model"}),prepare:async()=>true,busy(){},refresh(){},cancel(){},
     run:async(p,emit)=>{requests.push(p);for(const c of p.sequence.chunks.filter(c=>p.action==="all" || (p.action==="missing"?!c.prompt.trim():c.id===p.chunk_id)))emit({type:"chunk",operation_id:p.operation_id,chunk_id:c.id,prompt:"AI "+c.id});},
-    error:e=>errors.push(e.message),copy:async t=>copies.push(t),insert:insertReferenceAtCaret,...overrides});
+    error:e=>errors.push(e.message),copy:async t=>copies.push(t),insert:insertReferenceAtCaret,...templateHost,...hostOverrides});
   const context=vm.createContext({studio:{root,sequence:workspace},insertReferenceAtCaret,referenceInsertTarget:null,rememberReferenceInsertTarget(){}});
   vm.runInContext(main.match(/^function insertSelectedReference\([^]*?^}/m)[0],context);
   root.querySelectorAll("[data-media-tag]").forEach(b=>b.addEventListener("click",()=>context.insertSelectedReference(b.dataset.mediaTag,b.closest("[data-asset-id]").dataset.assetId)));
@@ -292,7 +306,7 @@ async function sequenceFixture(overrides = {}) {
   const input=(selector,value)=>{const el=typeof selector==="string"?root.querySelector(selector):selector;el.value=value;el.dispatchEvent(new window.Event("input",{bubbles:true}));return el;};
   const flush=async()=>{await new Promise(resolve=>setImmediate(resolve));};
   click('[data-seq-action="sequence"]');
-  return {window,root,workspace,assets,errors,requests,copies,click,input,flush};
+  return {window,root,workspace,assets,errors,requests,copies,click,input,flush,templateList};
 }
 
 test("closing Writer keeps active Sequence generation and its results", async (t) => {
@@ -2234,4 +2248,629 @@ test("plan events stay live through generation without automatic persistence", a
   assert.equal(loadSequence(window.localStorage).planPreview,null);
   assert.equal(loadSequence(window.localStorage).chunks[0].prompt,"one");
   await window.happyDOM.close();
+});
+
+test("storyboard total duration target validates 1..1500, persists, syncs and disables while busy", async () => {
+  const pending=deferred(); let payload,send;
+  const {window,root,workspace,click,errors,flush}=await sequenceFixture({
+    run:(p,emit)=>{payload=p;send=emit;return pending.promise;},cancel:async()=>{},
+  });
+  const state=workspace.state;
+  const field=root.querySelector("[data-outline-total]");
+  assert.ok(field);
+  assert.equal(field.getAttribute("min"),"1");
+  assert.equal(field.getAttribute("max"),"1500");
+  assert.equal(field.getAttribute("step"),"1");
+  assert.equal(field.getAttribute("placeholder"),"Any");
+  assert.equal(field.value,"");
+  assert.equal(state.automation.totalSeconds,null);
+  const input=value=>{field.value=String(value);field.dispatchEvent(new window.Event("input",{bubbles:true}));};
+  const change=value=>{field.value=String(value);field.dispatchEvent(new window.Event("change",{bubbles:true}));};
+  input("30");
+  assert.equal(state.automation.totalSeconds,30);
+  assert.equal(loadSequence(window.localStorage).automation.totalSeconds,30);
+  assert.equal(field.value,"30");
+  assert.deepEqual(state.automation,{...DEFAULT_AUTOMATION,totalSeconds:30});
+  input("");
+  assert.equal(state.automation.totalSeconds,null);
+  assert.equal(loadSequence(window.localStorage).automation.totalSeconds,null);
+  assert.equal(field.value,"");
+  input("25");
+  assert.equal(state.automation.totalSeconds,25);
+  input("0");
+  assert.equal(state.automation.totalSeconds,25);
+  assert.equal(field.value,"0");
+  change("0");
+  assert.equal(errors.at(-1),"Total duration target must be a whole number between 1 and 1500 seconds, or empty.");
+  assert.equal(field.value,"25");
+  assert.equal(state.automation.totalSeconds,25);
+  for(const invalid of ["1501","1.5"]){
+    change(invalid);
+    assert.equal(errors.at(-1),"Total duration target must be a whole number between 1 and 1500 seconds, or empty.");
+    assert.equal(field.value,"25");
+    assert.equal(state.automation.totalSeconds,25);
+  }
+  change("1500");
+  assert.equal(state.automation.totalSeconds,1500);
+  assert.equal(loadSequence(window.localStorage).automation.totalSeconds,1500);
+  assert.equal(field.value,"1500");
+  change("1");
+  assert.equal(state.automation.totalSeconds,1);
+  assert.equal(field.value,"1");
+  change("");
+  assert.equal(state.automation.totalSeconds,null);
+  assert.equal(field.value,"");
+  state.automation={...state.automation,totalSeconds:45};
+  workspace.refresh();
+  assert.equal(field.value,"45");
+  workspace.loadDraft({...state,automation:{...DEFAULT_AUTOMATION,totalSeconds:null}});
+  assert.equal(field.value,"");
+  workspace.loadDraft({...workspace.state,automation:{...DEFAULT_AUTOMATION,totalSeconds:90}});
+  assert.equal(field.value,"90");
+  workspace.loadDraft({...workspace.state,automation:{...DEFAULT_AUTOMATION}});
+  const operation=workspace.controller.start("all"); await flush();
+  assert.equal(workspace.controller.busy,true);
+  assert.equal(field.disabled,true);
+  assert.equal(root.querySelector("[data-outline-structure]").disabled,true);
+  send({type:"chunk",operation_id:payload.operation_id,chunk_id:state.chunks[0].id,prompt:"Done"});
+  pending.resolve(); await operation; await flush();
+  assert.equal(field.disabled,false);
+  assert.equal(state.chunks[0].prompt,"Done");
+  assert.equal(errors.length,3);
+  assert.ok(errors.every(message=>message==="Total duration target must be a whole number between 1 and 1500 seconds, or empty."));
+  await window.happyDOM.close();
+});
+
+test("storyboard plan blocker reports the total target requirements and reachability in the UI", async () => {
+  const {window,root,workspace,click,input,errors}=await sequenceFixture();
+  const state=workspace.state;
+  state.automation={...DEFAULT_AUTOMATION,structure:"exact",count:3,min:2,max:6,totalSeconds:30};
+  workspace.refresh();
+  const blocker=root.querySelector("[data-outline-blocker]");
+  const plan=root.querySelector('[data-seq-action="outline-plan"]');
+  assert.equal(blocker.hidden,false);
+  assert.equal(blocker.textContent,"Turn on AI durations to use a total duration target.");
+  assert.equal(plan.disabled,true);
+  const durations=root.querySelector("[data-outline-durations]");
+  durations.checked=true;durations.dispatchEvent(new window.Event("change",{bubbles:true}));
+  assert.equal(state.automation.durations,true);
+  assert.equal(state.automation.totalSeconds,30);
+  input("[data-outline-total]","60");
+  assert.equal(state.automation.totalSeconds,60);
+  assert.equal(blocker.hidden,false);
+  assert.match(blocker.textContent,/The total duration target of 60 seconds is not reachable/);
+  assert.match(blocker.textContent,/3–45 seconds/);
+  assert.equal(plan.disabled,true);
+  input("[data-outline-total]","30");
+  assert.equal(blocker.hidden,true);
+  assert.equal(plan.disabled,false);
+  assert.deepEqual(errors,[]);
+  await window.happyDOM.close();
+});
+
+test("storyboard review header shows the total target and Apply enforces it", async () => {
+  const done=deferred(); let payload,emit;
+  const {window,root,workspace,click,errors,flush}=await sequenceFixture({
+    run:(p,cb)=>{if(p.action==="outline"){payload=p;emit=cb;return done.promise;}return Promise.resolve();},cancel:async()=>{},
+  });
+  const state=workspace.state;
+  state.automation={...DEFAULT_AUTOMATION,structure:"exact",count:2,min:2,max:6,durations:true,directions:false,totalSeconds:20};
+  workspace.refresh();
+  assert.equal(root.querySelector("[data-outline-blocker]").hidden,true);
+  click('[data-seq-action="outline-plan"]'); await flush();
+  assert.equal(payload.sequence.automation.totalSeconds,20);
+  const outline={automation:payload.sequence.automation,duration_range:{min:1,max:15},scenes:[{duration:10,instruction:"First"},{duration:10,instruction:"Second"}],total_seconds:20,required_seconds:12};
+  emit({type:"outline",operation_id:payload.operation_id,outline});
+  done.resolve(); await flush();
+  const review=root.querySelector("[data-outline-review]");
+  assert.equal(review.hidden,false);
+  const total=review.querySelector("[data-outline-total]");
+  assert.match(total.textContent,/2 scenes · 20s total/);
+  assert.match(total.textContent,/must cover 12s/);
+  assert.match(total.textContent,/ · target 20s/);
+  const durations=review.querySelectorAll("[data-outline-duration]");
+  durations[1].value="9"; durations[1].dispatchEvent(new window.Event("input",{bubbles:true}));
+  assert.match(total.textContent,/19s total/);
+  const before=JSON.stringify(state);
+  click('[data-seq-action="outline-apply"]');
+  assert.equal(errors.length,1);
+  assert.equal(errors[0],"The storyboard totals 19 seconds, but the total duration target is 20 seconds. Adjust the review durations or plan again.");
+  assert.equal(review.hidden,false);
+  assert.equal(JSON.stringify(state),before);
+  durations[1].value="10"; durations[1].dispatchEvent(new window.Event("input",{bubbles:true}));
+  click('[data-seq-action="outline-apply"]');
+  assert.equal(review.hidden,true);
+  assert.equal(state.chunks.length,2);
+  assert.deepEqual(state.chunks.map(chunk=>chunk.duration),[10,10]);
+  assert.deepEqual(state.chunks.map(chunk=>chunk.instruction),["First","Second"]);
+  assert.equal(loadSequence(window.localStorage).chunks.length,2);
+  assert.equal(root.querySelector("[data-seq-notice]").hidden,false);
+  assert.match(root.querySelector("[data-seq-notice]").textContent,/Applied the storyboard: 2 scenes\./);
+  assert.equal(errors.length,1);
+  await window.happyDOM.close();
+});
+
+test("auto-run toggle defaults off, persists and stays in sync with draft state", async () => {
+  const {window,root,workspace}=await sequenceFixture();
+  const state=workspace.state;
+  const auto=root.querySelector("[data-outline-auto]");
+  assert.ok(auto);
+  assert.equal(auto.closest("label").textContent.trim(),"Auto-run outline without review");
+  assert.equal(auto.checked,false);
+  assert.equal(state.automation.autoApply,false);
+  auto.checked=true; auto.dispatchEvent(new window.Event("change",{bubbles:true}));
+  assert.equal(state.automation.autoApply,true);
+  assert.equal(loadSequence(window.localStorage).automation.autoApply,true);
+  workspace.loadDraft({...state,automation:{...state.automation,autoApply:false}});
+  assert.equal(auto.checked,false);
+  workspace.loadDraft({...workspace.state,automation:{...workspace.state.automation,autoApply:true}});
+  assert.equal(auto.checked,true);
+  await window.happyDOM.close();
+});
+
+test("auto-run outline applies before global generation without showing review", async () => {
+  const seen=[],queue=[],cancelled=[];
+  const {window,root,workspace,click,errors,flush}=await sequenceFixture({
+    run:(p,cb)=>{seen.push(p);const done=deferred();queue.push({payload:p,emit:cb,done});return done.promise;},
+    cancel:async id=>cancelled.push(id),
+  });
+  const state=workspace.state;
+  state.automation={...DEFAULT_AUTOMATION,structure:"exact",count:2,min:2,max:8,durations:true,directions:true,totalSeconds:20,autoApply:true};
+  workspace.refresh();
+  assert.equal(root.querySelector("[data-outline-auto]").checked,true);
+  const review=root.querySelector("[data-outline-review]");
+  click('[data-seq-generate]');
+  assert.equal(workspace.controller.busy,true);
+  assert.equal(root.querySelector("[data-outline-status]").textContent,"Preparing…");
+  assert.equal(review.hidden,true);
+  await flush();
+  assert.equal(seen.length,1);
+  assert.equal(seen[0].action,"outline");
+  assert.equal(seen[0].sequence.automation.totalSeconds,20);
+  assert.equal(root.querySelector("[data-seq-generate]").textContent,"Cancel");
+  const outline={automation:seen[0].sequence.automation,duration_range:{min:1,max:15},scenes:[{duration:10,instruction:"One"},{duration:10,instruction:"Two"}],total_seconds:20,required_seconds:20};
+  queue[0].emit({type:"outline",operation_id:queue[0].payload.operation_id,outline});
+  queue[0].done.resolve(); await flush();
+  assert.equal(review.hidden,true);
+  assert.equal(review.querySelectorAll("[data-outline-scene]").length,0);
+  assert.deepEqual(state.chunks.map(chunk=>chunk.duration),[10,10]);
+  assert.deepEqual(state.chunks.map(chunk=>chunk.instruction),["One","Two"]);
+  assert.equal(loadSequence(window.localStorage).chunks.length,2);
+  assert.match(root.querySelector("[data-seq-notice]").textContent,/Applied the storyboard: 2 scenes\./);
+  assert.equal(seen.length,2);
+  assert.equal(seen[1].action,"missing");
+  assert.deepEqual(seen[1].sequence.chunks.map(chunk=>chunk.instruction),["One","Two"]);
+  assert.equal(workspace.controller.busy,true);
+  const generation=queue[1];
+  for(const chunk of state.chunks) generation.emit({type:"chunk",operation_id:generation.payload.operation_id,chunk_id:chunk.id,prompt:"AI "+chunk.id});
+  generation.done.resolve(); await flush();
+  assert.equal(workspace.controller.busy,false);
+  assert.deepEqual(state.chunks.map(chunk=>chunk.prompt),["AI "+state.chunks[0].id,"AI "+state.chunks[1].id]);
+  assert.deepEqual(errors,[]);
+  assert.deepEqual(cancelled,[]);
+  await window.happyDOM.close();
+});
+
+test("auto-run blocked plan reports the blocker and sends no request", async () => {
+  for(const [automation,expected] of [
+    [{...DEFAULT_AUTOMATION,structure:"exact",count:2,min:2,max:6,durations:false,directions:false,totalSeconds:20,autoApply:true},"Turn on AI durations to use a total duration target."],
+    [{...DEFAULT_AUTOMATION,structure:"exact",count:2,min:2,max:6,durations:true,directions:false,totalSeconds:60,autoApply:true},"The total duration target of 60 seconds is not reachable: with the current structure, duration range and fixed KEEP scenes, the storyboard can total 2–30 seconds. Adjust the target, scene count or duration range."],
+  ]){
+    const {window,root,workspace,click,errors,requests}=await sequenceFixture();
+    workspace.state.automation=automation;
+    workspace.refresh();
+    click('[data-seq-generate]');
+    assert.equal(workspace.controller.busy,false);
+    assert.equal(requests.length,0);
+    assert.equal(errors.length,1);
+    assert.equal(errors[0],expected);
+    assert.equal(root.querySelector("[data-outline-review]").hidden,true);
+    await window.happyDOM.close();
+  }
+});
+
+test("auto-run outline failure or cancel never starts generation", async () => {
+  {
+    const seen=[],queue=[];
+    const {window,root,workspace,click,errors,flush}=await sequenceFixture({
+      run:(p,cb)=>{seen.push(p);const done=deferredWithReject();queue.push({payload:p,emit:cb,done});return done.promise;},
+      cancel:async()=>{},
+    });
+    workspace.state.automation={...DEFAULT_AUTOMATION,structure:"exact",count:2,min:2,max:6,durations:true,totalSeconds:20,autoApply:true};
+    workspace.refresh();
+    const before=JSON.stringify(workspace.state);
+    click('[data-seq-generate]'); await flush();
+    assert.equal(seen.length,1); assert.equal(seen[0].action,"outline");
+    queue[0].done.reject(new Error("Model offline")); await flush();
+    assert.equal(errors.at(-1),"Model offline");
+    assert.equal(seen.length,1);
+    assert.equal(workspace.controller.busy,false);
+    assert.equal(JSON.stringify(workspace.state),before);
+    assert.equal(root.querySelector("[data-outline-review]").hidden,true);
+    await window.happyDOM.close();
+  }
+  {
+    const seen=[],queue=[],cancelled=[];
+    const {window,root,workspace,click,errors,flush}=await sequenceFixture({
+      run:(p,cb)=>{seen.push(p);const done=deferredWithReject();queue.push({payload:p,emit:cb,done});return done.promise;},
+      cancel:async id=>cancelled.push(id),
+    });
+    workspace.state.automation={...DEFAULT_AUTOMATION,structure:"exact",count:2,min:2,max:6,durations:true,totalSeconds:20,autoApply:true};
+    workspace.refresh();
+    const before=JSON.stringify(workspace.state);
+    click('[data-seq-generate]'); await flush();
+    assert.equal(seen.length,1); assert.equal(seen[0].action,"outline");
+    click('[data-seq-generate]');
+    assert.deepEqual(cancelled,[queue[0].payload.operation_id]);
+    queue[0].emit({type:"outline",operation_id:queue[0].payload.operation_id,outline:{automation:workspace.state.automation,duration_range:{min:1,max:15},scenes:[{duration:10,instruction:"One"},{duration:10,instruction:"Two"}],total_seconds:20,required_seconds:null}});
+    queue[0].done.resolve(); await flush();
+    assert.equal(seen.length,1);
+    assert.equal(workspace.controller.busy,false);
+    assert.equal(JSON.stringify(workspace.state),before);
+    assert.equal(root.querySelector("[data-outline-review]").hidden,true);
+    assert.deepEqual(errors,[]);
+    await window.happyDOM.close();
+  }
+});
+
+test("auto-run apply errors report and never start generation", async () => {
+  const seen=[],queue=[];
+  const {window,root,workspace,click,errors,flush}=await sequenceFixture({
+    run:(p,cb)=>{seen.push(p);const done=deferred();queue.push({payload:p,emit:cb,done});return done.promise;},
+    cancel:async()=>{},
+  });
+  workspace.state.automation={...DEFAULT_AUTOMATION,structure:"exact",count:2,min:2,max:6,durations:true,totalSeconds:20,autoApply:true};
+  workspace.refresh();
+  const before=JSON.stringify(workspace.state);
+  click('[data-seq-generate]'); await flush();
+  assert.equal(seen.length,1); assert.equal(seen[0].action,"outline");
+  queue[0].emit({type:"outline",operation_id:queue[0].payload.operation_id,outline:{automation:seen[0].sequence.automation,duration_range:{min:1,max:15},scenes:[{duration:7,instruction:"One"},{duration:8,instruction:"Two"}],total_seconds:15,required_seconds:null}});
+  queue[0].done.resolve(); await flush();
+  assert.equal(seen.length,1);
+  assert.equal(workspace.controller.busy,false);
+  assert.equal(errors.at(-1),"The storyboard totals 15 seconds, but the total duration target is 20 seconds. Adjust the review durations or plan again.");
+  assert.equal(JSON.stringify(workspace.state),before);
+  assert.equal(root.querySelector("[data-outline-review]").hidden,true);
+  await window.happyDOM.close();
+});
+
+test("inactive storyboard automation keeps global Generate unchanged when auto-run is on", async () => {
+  const {window,root,workspace,click,requests,errors,flush}=await sequenceFixture();
+  const state=workspace.state;
+  state.automation={...DEFAULT_AUTOMATION,autoApply:true};
+  workspace.refresh();
+  assert.equal(root.querySelector("[data-outline-auto]").checked,true);
+  click('[data-seq-generate]'); await flush();
+  assert.deepEqual(requests.map(request=>request.action),["missing"]);
+  assert.equal(errors.length,0);
+  state.chunks[0].prompt=""; workspace.refresh();
+  const shortcut=new window.KeyboardEvent("keydown",{key:"Enter",ctrlKey:true,bubbles:true,cancelable:true});
+  root.querySelector("[data-seq-brief]").dispatchEvent(shortcut);
+  await flush();
+  assert.equal(shortcut.defaultPrevented,true);
+  assert.deepEqual(requests.map(request=>request.action),["missing","missing"]);
+  assert.equal(errors.length,0);
+  await window.happyDOM.close();
+});
+
+test("Ctrl+Enter uses auto-run when storyboard automation is active", async () => {
+  const seen=[],queue=[];
+  const {window,root,workspace,errors,flush}=await sequenceFixture({
+    run:(p,cb)=>{seen.push(p);const done=deferred();queue.push({payload:p,emit:cb,done});return done.promise;},
+    cancel:async()=>{},
+  });
+  workspace.state.automation={...DEFAULT_AUTOMATION,structure:"exact",count:2,min:2,max:6,durations:true,totalSeconds:20,autoApply:true};
+  workspace.refresh();
+  const shortcut=new window.KeyboardEvent("keydown",{key:"Enter",ctrlKey:true,bubbles:true,cancelable:true});
+  root.querySelector("[data-seq-brief]").dispatchEvent(shortcut);
+  await flush();
+  assert.equal(shortcut.defaultPrevented,true);
+  assert.equal(seen.length,1); assert.equal(seen[0].action,"outline");
+  queue[0].emit({type:"outline",operation_id:queue[0].payload.operation_id,outline:{automation:seen[0].sequence.automation,duration_range:{min:1,max:15},scenes:[{duration:10,instruction:"One"},{duration:10,instruction:"Two"}],total_seconds:20,required_seconds:null}});
+  queue[0].done.resolve(); await flush();
+  assert.equal(seen.length,2); assert.equal(seen[1].action,"missing");
+  assert.deepEqual(workspace.state.chunks.map(chunk=>chunk.instruction),["One","Two"]);
+  assert.equal(root.querySelector("[data-outline-review]").hidden,true);
+  const generation=queue[1];
+  for(const chunk of workspace.state.chunks) generation.emit({type:"chunk",operation_id:generation.payload.operation_id,chunk_id:chunk.id,prompt:"AI "+chunk.id});
+  generation.done.resolve(); await flush();
+  assert.deepEqual(errors,[]);
+  await window.happyDOM.close();
+});
+
+test("auto-run leaves per-chunk Generate, Refine, Refine shortcut and manual Plan alone", async () => {
+  const seen=[],queue=[];
+  const {window,root,workspace,click,input,errors,flush}=await sequenceFixture({
+    run:(p,cb)=>{seen.push(p);const done=deferred();queue.push({payload:p,emit:cb,done});return done.promise;},
+    cancel:async()=>{},
+  });
+  const state=workspace.state;
+  state.automation={...DEFAULT_AUTOMATION,structure:"exact",count:2,min:2,max:6,durations:true,totalSeconds:20,autoApply:true};
+  state.chunks[0].prompt="Existing prompt"; state.chunks[0].promptSource="ai"; state.chunks[0].promptLocked=false;
+  workspace.refresh();
+  click(`[data-chunk="${state.chunks[0].id}"] [data-seq-action="generate"]`);
+  await flush();
+  assert.equal(seen.length,1); assert.equal(seen[0].action,"generate"); assert.equal(seen[0].chunk_id,state.chunks[0].id);
+  queue[0].emit({type:"chunk",operation_id:queue[0].payload.operation_id,chunk_id:state.chunks[0].id,prompt:"Regenerated"});
+  queue[0].done.resolve(); await flush();
+  assert.equal(state.chunks[0].prompt,"Regenerated");
+  click(`[data-chunk="${state.chunks[0].id}"] [data-seq-action="refine-open"]`);
+  const refineField=root.querySelector(`[data-chunk="${state.chunks[0].id}"] [data-seq-refine-instruction]`);
+  input(refineField,"Tighten it");
+  click(`[data-chunk="${state.chunks[0].id}"] [data-seq-action="refine"]`);
+  await flush();
+  assert.equal(seen.length,2); assert.equal(seen[1].action,"refine"); assert.equal(seen[1].chunk_id,state.chunks[0].id); assert.equal(seen[1].instruction,"Tighten it");
+  queue[1].emit({type:"chunk",operation_id:queue[1].payload.operation_id,chunk_id:state.chunks[0].id,prompt:"Refined"});
+  queue[1].done.resolve(); await flush();
+  assert.equal(state.chunks[0].prompt,"Refined");
+  click(`[data-chunk="${state.chunks[0].id}"] [data-seq-action="refine-open"]`);
+  const shortcutField=root.querySelector(`[data-chunk="${state.chunks[0].id}"] [data-seq-refine-instruction]`);
+  shortcutField.value="Softer";
+  const refineKey=new window.KeyboardEvent("keydown",{key:"Enter",ctrlKey:true,bubbles:true,cancelable:true});
+  shortcutField.dispatchEvent(refineKey);
+  await flush();
+  assert.equal(refineKey.defaultPrevented,true);
+  assert.equal(seen.length,3); assert.equal(seen[2].action,"refine"); assert.equal(seen[2].instruction,"Softer");
+  queue[2].emit({type:"chunk",operation_id:queue[2].payload.operation_id,chunk_id:state.chunks[0].id,prompt:"Softer prompt"});
+  queue[2].done.resolve(); await flush();
+  click('[data-seq-action="outline-plan"]'); await flush();
+  assert.equal(seen.length,4); assert.equal(seen[3].action,"outline");
+  const outline={automation:seen[3].sequence.automation,duration_range:{min:1,max:15},scenes:[{keep_id:state.chunks[0].id},{duration:10,instruction:"Second"}],total_seconds:20,required_seconds:null};
+  queue[3].emit({type:"outline",operation_id:queue[3].payload.operation_id,outline});
+  queue[3].done.resolve(); await flush();
+  const review=root.querySelector("[data-outline-review]");
+  assert.equal(review.hidden,false);
+  assert.equal(state.chunks.length,1);
+  assert.equal(seen.length,4);
+  assert.deepEqual(errors,[]);
+  await window.happyDOM.close();
+});
+
+test("templates list builtins first, require confirmation and preserve automation options", async () => {
+  const {window,root,workspace,click,errors,flush}=await sequenceFixture({ templates: [customTemplate()] });
+  const state=workspace.state;
+  const toggle=root.querySelector('[data-seq-action="templates"]');
+  const panel=root.querySelector("[data-seq-templates-panel]");
+  assert.equal(toggle.getAttribute("aria-expanded"),"false");
+  assert.equal(panel.hidden,true);
+  click('[data-seq-action="templates"]');
+  assert.equal(panel.hidden,false);
+  assert.equal(toggle.getAttribute("aria-expanded"),"true");
+  const select=root.querySelector("[data-seq-template-select]");
+  const options=()=>[...select.options].map(option=>[option.value,option.textContent]);
+  assert.deepEqual(options(),[
+    [BUILTIN_TEMPLATES[0].id,"Character vignette"],
+    [BUILTIN_TEMPLATES[1].id,"Product showcase"],
+    [BUILTIN_TEMPLATES[2].id,"Ambient journey"],
+    ["custom-one","Lantern story"],
+  ]);
+  assert.equal(select.value,BUILTIN_TEMPLATES[0].id);
+  const summary=root.querySelector("[data-seq-template-summary]");
+  assert.match(summary.textContent,/Built-in/);
+  assert.match(summary.textContent,/Exact 3 scenes/);
+  const remove=root.querySelector('[data-seq-action="template-delete"]');
+  assert.equal(remove.hidden,true);
+  assert.equal(remove.disabled,true);
+  select.value="custom-one"; select.dispatchEvent(new window.Event("change",{bubbles:true}));
+  assert.match(summary.textContent,/Custom/);
+  assert.match(summary.textContent,/Range 3–7 scenes/);
+  assert.equal(remove.hidden,false);
+  assert.equal(remove.disabled,false);
+  state.automation={...DEFAULT_AUTOMATION,structure:"keep",count:4,min:2,max:8,durations:true,directions:true,totalSeconds:30,autoApply:true};
+  workspace.refresh();
+  select.value=BUILTIN_TEMPLATES[0].id; select.dispatchEvent(new window.Event("change",{bubbles:true}));
+  const notice=root.querySelector("[data-seq-notice]");
+  click('[data-seq-action="template-apply"]');
+  assert.equal(state.brief,newSequence().brief);
+  assert.equal(state.automation.structure,"keep");
+  assert.equal(notice.hidden,false);
+  assert.equal(notice.textContent,"Click Apply template again to replace the current brief and instructions.");
+  select.value=BUILTIN_TEMPLATES[1].id; select.dispatchEvent(new window.Event("change",{bubbles:true}));
+  select.value=BUILTIN_TEMPLATES[0].id; select.dispatchEvent(new window.Event("change",{bubbles:true}));
+  click('[data-seq-action="template-apply"]');
+  assert.equal(state.brief,newSequence().brief);
+  click('[data-seq-action="template-apply"]');
+  assert.equal(state.brief,BUILTIN_TEMPLATES[0].brief);
+  assert.equal(state.instructions,DEFAULT_SEQUENCE_INSTRUCTIONS);
+  assert.deepEqual(state.automation,{structure:"exact",count:3,min:2,max:6,durations:true,directions:true,totalSeconds:30,autoApply:true});
+  assert.equal(root.querySelector("[data-seq-brief]").value,BUILTIN_TEMPLATES[0].brief);
+  assert.equal(root.querySelector("[data-seq-instructions]").value,DEFAULT_SEQUENCE_INSTRUCTIONS);
+  assert.equal(root.querySelector("[data-outline-structure]").value,"exact");
+  assert.equal(root.querySelector("[data-outline-count]").value,"3");
+  assert.equal(root.querySelector("[data-outline-total]").value,"30");
+  assert.equal(root.querySelector("[data-outline-durations]").checked,true);
+  assert.equal(root.querySelector("[data-outline-directions]").checked,true);
+  assert.equal(root.querySelector("[data-outline-auto]").checked,true);
+  assert.equal(loadSequence(window.localStorage).brief,BUILTIN_TEMPLATES[0].brief);
+  assert.equal(loadSequence(window.localStorage).automation.totalSeconds,30);
+  assert.equal(notice.textContent,'Applied template "Character vignette".');
+  state.brief=""; workspace.refresh();
+  select.value=BUILTIN_TEMPLATES[2].id; select.dispatchEvent(new window.Event("change",{bubbles:true}));
+  click('[data-seq-action="template-apply"]');
+  assert.equal(state.brief,BUILTIN_TEMPLATES[2].brief);
+  assert.equal(state.automation.structure,"range");
+  assert.equal(state.automation.min,3); assert.equal(state.automation.max,6);
+  assert.equal(state.automation.durations,true); assert.equal(state.automation.directions,true);
+  assert.equal(state.automation.totalSeconds,30); assert.equal(state.automation.autoApply,true);
+  assert.equal(notice.textContent,'Applied template "Ambient journey".');
+  assert.deepEqual(errors,[]);
+  await window.happyDOM.close();
+});
+
+test("applying a template clears a stale storyboard review", async () => {
+  const done=deferred(); let payload,emit;
+  const {window,root,workspace,click,errors,flush}=await sequenceFixture({
+    run:(p,cb)=>{if(p.action==="outline"){payload=p;emit=cb;return done.promise;}return Promise.resolve();},cancel:async()=>{},
+  });
+  const state=workspace.state;
+  state.automation={...DEFAULT_AUTOMATION,structure:"exact",count:2,min:2,max:6,durations:true,totalSeconds:20};
+  workspace.refresh();
+  click('[data-seq-action="outline-plan"]'); await flush();
+  emit({type:"outline",operation_id:payload.operation_id,outline:{automation:state.automation,duration_range:{min:1,max:15},scenes:[{duration:10,instruction:"One"},{duration:10,instruction:"Two"}],total_seconds:20,required_seconds:20}});
+  done.resolve(); await flush();
+  const review=root.querySelector("[data-outline-review]");
+  assert.equal(review.hidden,false);
+  click('[data-seq-action="templates"]');
+  click('[data-seq-action="template-apply"]');
+  assert.equal(review.hidden,false);
+  click('[data-seq-action="template-apply"]');
+  assert.equal(review.hidden,true);
+  assert.equal(review.querySelectorAll("[data-outline-scene]").length,0);
+  assert.equal(state.automation.structure,"exact");
+  assert.equal(state.automation.count,3);
+  assert.equal(state.automation.durations,true);
+  assert.equal(state.automation.totalSeconds,20);
+  assert.deepEqual(errors,[]);
+  await window.happyDOM.close();
+});
+
+test("template apply confirms instruction replacement and applies count-only changes immediately", async () => {
+  const {window,root,workspace,click,errors}=await sequenceFixture({ templates: [customTemplate()] });
+  const state=workspace.state;
+  const template=customTemplate();
+  click('[data-seq-action="templates"]');
+  const select=root.querySelector("[data-seq-template-select]");
+  const notice=root.querySelector("[data-seq-notice]");
+  select.value="custom-one"; select.dispatchEvent(new window.Event("change",{bubbles:true}));
+  state.brief=template.brief; state.instructions="Keep the current instructions."; workspace.refresh();
+  click('[data-seq-action="template-apply"]');
+  assert.equal(state.instructions,"Keep the current instructions.");
+  assert.equal(notice.textContent,"Click Apply template again to replace the current brief and instructions.");
+  click('[data-seq-action="template-apply"]');
+  assert.equal(state.instructions,template.instructions);
+  assert.equal(state.brief,template.brief);
+  state.brief=template.brief; state.instructions=template.instructions;
+  state.automation={...DEFAULT_AUTOMATION,structure:"exact",count:2,min:2,max:6};
+  workspace.refresh();
+  select.value="custom-one"; select.dispatchEvent(new window.Event("change",{bubbles:true}));
+  click('[data-seq-action="template-apply"]');
+  assert.equal(state.automation.structure,"range");
+  assert.equal(state.automation.count,5);
+  assert.equal(notice.textContent,'Applied template "Lantern story".');
+  assert.deepEqual(errors,[]);
+  await window.happyDOM.close();
+});
+
+test("templates save, duplicate, limit, delete and confirmation resets", async () => {
+  const {window,root,workspace,click,errors,flush,templateList}=await sequenceFixture({ templates: [] });
+  click('[data-seq-action="templates"]');
+  const select=root.querySelector("[data-seq-template-select]");
+  const nameInput=root.querySelector("[data-seq-template-name]");
+  const notice=root.querySelector("[data-seq-notice]");
+  const options=()=>[...select.options].map(option=>[option.value,option.textContent]);
+  assert.equal(nameInput.getAttribute("maxlength"),"80");
+  assert.equal(options().length,3);
+  click('[data-seq-action="template-save"]');
+  await flush();
+  assert.equal(errors.at(-1),"Enter a template name.");
+  assert.equal(templateList.length,0);
+  const state=workspace.state;
+  state.brief="A lantern crosses a dark square.";
+  state.instructions="Keep the lantern visible.";
+  state.automation={...DEFAULT_AUTOMATION,structure:"range",count:5,min:3,max:7,durations:true,directions:true,totalSeconds:30,autoApply:true};
+  workspace.refresh();
+  nameInput.value="  Lantern story  ";
+  click('[data-seq-action="template-save"]');
+  await flush();
+  assert.equal(templateList.length,1);
+  assert.equal(templateList[0].name,"Lantern story");
+  assert.equal(templateList[0].brief,"A lantern crosses a dark square.");
+  assert.equal(templateList[0].instructions,"Keep the lantern visible.");
+  assert.equal(templateList[0].structure,"range");
+  assert.equal(templateList[0].count,5); assert.equal(templateList[0].min,3); assert.equal(templateList[0].max,7);
+  assert.match(templateList[0].id,/^[a-f0-9-]{36}$/);
+  assert.equal(nameInput.value,"");
+  assert.deepEqual(options(),[
+    [BUILTIN_TEMPLATES[0].id,"Character vignette"],
+    [BUILTIN_TEMPLATES[1].id,"Product showcase"],
+    [BUILTIN_TEMPLATES[2].id,"Ambient journey"],
+    [templateList[0].id,"Lantern story"],
+  ]);
+  assert.equal(select.value,templateList[0].id);
+  assert.equal(notice.textContent,'Saved template "Lantern story".');
+  nameInput.value="lantern STORY";
+  click('[data-seq-action="template-save"]');
+  await flush();
+  assert.equal(errors.at(-1),'A template named "lantern STORY" already exists. Choose another name.');
+  assert.equal(templateList.length,1);
+  nameInput.value="product showcase";
+  click('[data-seq-action="template-save"]');
+  await flush();
+  assert.equal(errors.at(-1),'A template named "product showcase" already exists. Choose another name.');
+  assert.equal(templateList.length,1);
+  for(let index=1;index<TEMPLATE_LIMIT;index++) templateList.push(customTemplate({id:`custom-${index}`,name:`Custom ${index}`}));
+  workspace.refresh();
+  assert.equal(select.options.length,3+TEMPLATE_LIMIT);
+  nameInput.value="One more";
+  click('[data-seq-action="template-save"]');
+  await flush();
+  assert.equal(errors.at(-1),`Templates are limited to ${TEMPLATE_LIMIT}. Delete one before saving another.`);
+  assert.equal(templateList.length,TEMPLATE_LIMIT);
+  select.value=templateList[0].id; select.dispatchEvent(new window.Event("change",{bubbles:true}));
+  const remove=root.querySelector('[data-seq-action="template-delete"]');
+  assert.equal(remove.hidden,false);
+  click('[data-seq-action="template-delete"]');
+  assert.equal(templateList.length,TEMPLATE_LIMIT);
+  assert.equal(notice.textContent,'Click Delete template again to remove "Lantern story".');
+  click('[data-seq-action="storyboard"]');
+  click('[data-seq-action="template-delete"]');
+  assert.equal(templateList.length,TEMPLATE_LIMIT);
+  assert.equal(notice.textContent,'Click Delete template again to remove "Lantern story".');
+  click('[data-seq-action="template-delete"]');
+  await flush();
+  assert.equal(templateList.length,TEMPLATE_LIMIT-1);
+  assert.equal(notice.textContent,'Deleted template "Lantern story".');
+  assert.equal(select.value,BUILTIN_TEMPLATES[0].id);
+  assert.equal(remove.hidden,true);
+  assert.equal(remove.disabled,true);
+  assert.equal(select.options.length,3+TEMPLATE_LIMIT-1);
+  select.value=templateList[0].id; select.dispatchEvent(new window.Event("change",{bubbles:true}));
+  click('[data-seq-action="template-delete"]');
+  assert.equal(notice.textContent,`Click Delete template again to remove "${templateList[0].name}".`);
+  workspace.loadDraft(workspace.state);
+  click('[data-seq-action="template-delete"]');
+  assert.equal(templateList.length,TEMPLATE_LIMIT-1);
+  assert.match(notice.textContent,/^Click Delete template again/);
+  click('[data-seq-action="template-delete"]');
+  await flush();
+  assert.equal(templateList.length,TEMPLATE_LIMIT-2);
+  assert.deepEqual(errors.slice(0,4),[
+    "Enter a template name.",
+    'A template named "lantern STORY" already exists. Choose another name.',
+    'A template named "product showcase" already exists. Choose another name.',
+    `Templates are limited to ${TEMPLATE_LIMIT}. Delete one before saving another.`,
+  ]);
+  await window.happyDOM.close();
+});
+
+test("template host callbacks absent still lists builtins and reports unavailable save/delete", async () => {
+  {
+    const {window,root,workspace,click,errors,flush}=await sequenceFixture();
+    click('[data-seq-action="templates"]');
+    const select=root.querySelector("[data-seq-template-select]");
+    assert.deepEqual([...select.options].map(option=>option.textContent),BUILTIN_TEMPLATES.map(template=>template.name));
+    const nameInput=root.querySelector("[data-seq-template-name]");
+    nameInput.value="My template";
+    click('[data-seq-action="template-save"]');
+    await flush();
+    assert.equal(errors.at(-1),"Templates are unavailable in this workspace.");
+    const state=workspace.state;
+    state.brief=""; workspace.refresh();
+    click('[data-seq-action="template-apply"]');
+    assert.equal(state.brief,BUILTIN_TEMPLATES[0].brief);
+    await window.happyDOM.close();
+  }
+  {
+    const {window,root,click,errors}=await sequenceFixture({ templates: () => [customTemplate()] });
+    click('[data-seq-action="templates"]');
+    const select=root.querySelector("[data-seq-template-select]");
+    assert.equal(select.options.length,4);
+    select.value="custom-one"; select.dispatchEvent(new window.Event("change",{bubbles:true}));
+    const remove=root.querySelector('[data-seq-action="template-delete"]');
+    assert.equal(remove.hidden,false);
+    assert.equal(remove.disabled,false);
+    click('[data-seq-action="template-delete"]');
+    assert.equal(errors.at(-1),"Templates are unavailable in this workspace.");
+    await window.happyDOM.close();
+  }
 });
