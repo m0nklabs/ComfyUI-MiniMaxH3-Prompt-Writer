@@ -3,7 +3,8 @@ import { createBookStorage } from "./book_storage.js";
 import { updateDuration } from "./writer_controls.js";
 import { createBookTabs } from "./book_tabs.js";
 import { availableVideoMode } from "./studio_state.js";
-import { clone, currentWork, freshWork, fromTextDraft, keyFor, mediaRefs, newBook, recordSequenceRun as recentSequenceRun, restoreChoice, spaceFor } from "./writer_book.js";
+import { normalizeTemplates } from "./sequence_templates.js";
+import { clone, currentWork, deleteTemplateFromBook, freshWork, fromTextDraft, keyFor, mediaRefs, newBook, recordSequenceRun as recentSequenceRun, restoreChoice, saveTemplateToBook, spaceFor } from "./writer_book.js";
 
 // The existing editors are projections of one work at a time. Never use a
 // different tab's live session or reassign a draft by its displayed name.
@@ -358,6 +359,7 @@ export function createWriterWorkspace(host) {
     try {
       const saved = await storage.open();
       book = saved || newBook(studio,localStorage,uid);
+      book.templates = normalizeTemplates(book.templates);
       const interrupted = [...book.jobs || [], ...book.interrupted || []];
       delete book.interrupted;
       book.jobs = [];
@@ -393,6 +395,19 @@ export function createWriterWorkspace(host) {
     if (document.visibilityState === "hidden") changed(true);
   });
   return { open, activate, importDraft:value => openWork(fromTextDraft(book,value,uid)), changed, recordSequenceRun, restoreVariant, draw, queue, historyView, storage, ready,
+    templates:() => normalizeTemplates(book?.templates),
+    saveTemplate(template) {
+      if (!book) throw Error("Open Writer before saving a template.");
+      const saved = saveTemplateToBook(book,template);
+      changed(true);
+      return saved;
+    },
+    deleteTemplate(id) {
+      if (!book) return false;
+      const removed = deleteTemplateFromBook(book,id);
+      if (removed) changed(true);
+      return removed;
+    },
     close() { tabs.dismiss(); historyView?.close(false); changed(true); },
     escape:() => tabs.escape() || historyView?.escape(),
     resetVariants() { if (book) current().variants = {}; },

@@ -127,3 +127,16 @@ class BookTests(unittest.TestCase):
         self.write([], 4)
         self.book.collect(force=True)
         self.assertFalse(list(self.book.blobs.iterdir()))
+
+    def test_book_level_template_library_round_trips_with_the_book(self):
+        templates = [{
+            "id": "custom-one", "name": "Lantern story",
+            "brief": "A lantern crosses a dark square.",
+            "instructions": "Keep the lantern in every scene.",
+            "structure": "range", "count": 5, "min": 3, "max": 7,
+        }]
+        self.write([], templates=templates)
+        stored = self.book.read()
+        self.assertEqual(stored["book"]["templates"], templates)
+        self.assertEqual(BookStore(self.book.root).read()["book"]["templates"], templates)
+        self.assertEqual(self.book.materialize([])[1], [])

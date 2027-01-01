@@ -1,5 +1,6 @@
 // Serializable ownership only. No live sessions, credentials, DOM, or provider objects.
 import { newSequence } from "./sequence_state.js";
+import { BUILTIN_TEMPLATES, TEMPLATE_LIMIT, normalizeTemplate } from "./sequence_templates.js";
 export const VIDEO = ["T2VA", "I2VA", "FL2VA", "L2VA", "Reference"];
 const IMAGE = ["H3Image", "H3ImageEdit"];
 const MODES = { video: VIDEO, image: IMAGE, music: ["Music3"] };
@@ -43,7 +44,7 @@ function legacy(storage, key) {
 }
 
 export function newBook(studio, storage, uid) {
-  const book = { version:2, space:spaceFor(studio.mode), groups:{}, recent:[], saved:[], undo:null, jobs:[] };
+  const book = { version:2, space:spaceFor(studio.mode), groups:{}, templates:[], recent:[], saved:[], undo:null, jobs:[] };
   for (const space of Object.keys(MODES)) {
     const first = tab(space,uid,studio,false);
     book.groups[space] = { tabs:[first], active:first.id, next:2 };
@@ -75,6 +76,35 @@ export function newBook(studio, storage, uid) {
     }
   }
   return book;
+}
+
+// Templates are book-level text presets. They never travel inside work
+// snapshots, Recent entries, Saved entries or exported text drafts.
+export function saveTemplateToBook(book, template) {
+  const normalized = normalizeTemplate(template);
+  if (!normalized) throw Error("This template is invalid.");
+  if (!Array.isArray(book.templates)) book.templates = [];
+  if (book.templates.length >= TEMPLATE_LIMIT)
+    throw Error(`Templates are limited to ${TEMPLATE_LIMIT}. Delete one before saving another.`);
+  const existing = [...BUILTIN_TEMPLATES, ...book.templates];
+  if (existing.some(item => item?.id === normalized.id))
+    throw Error("A template with this identity already exists.");
+  const name = normalized.name.toLowerCase();
+  if (existing.some(item => typeof item?.name === "string" && item.name.trim().toLowerCase() === name))
+    throw Error(`A template named "${normalized.name}" already exists. Choose another name.`);
+  book.templates.push(normalized);
+  return normalized;
+}
+
+// Only custom templates are removable; built-in templates and unknown ids
+// report false without modifying the book.
+export function deleteTemplateFromBook(book, id) {
+  if (!book || !Array.isArray(book.templates) || typeof id !== "string" || !id) return false;
+  if (BUILTIN_TEMPLATES.some(template => template.id === id)) return false;
+  const index = book.templates.findIndex(template => template?.id === id);
+  if (index < 0) return false;
+  book.templates.splice(index, 1);
+  return true;
 }
 
 export function freshWork(book, uid, copy = null, space = book.space) {
