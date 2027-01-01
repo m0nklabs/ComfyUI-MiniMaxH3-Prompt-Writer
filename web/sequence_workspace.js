@@ -1,7 +1,7 @@
 import { promptHighlightMarkup, createPromptMirrorHighlighter } from "./prompt_highlights.js";
 import { loadSequence, saveSequence, addChunk, deleteChunk, timeline, effectiveMedia, aggregate, duration, MAX_CHUNK_DURATION, sequenceInstructionDefault, setSequenceFormat, revisePrompt, assignReference, removeReference, reconcileMedia, syncChunkLabels, missingReference, applyDurationRange, normalizeDurationRange, normalizeSequence, directiveConflict, instructionConflicts, addDirective, removeDirective, DIRECTIVE_TYPES } from "./sequence_state.js";
 import { createSequenceController } from "./sequence_controller.js";
-import { DEFAULT_OUTLINE_INSTRUCTIONS, OUTLINE_MAX_SCENES, OUTLINE_MIN_SCENES, applyOutlineReview, normalizeAutomation, planBlockReason, reviewFromOutline, reviewWarning } from "./sequence_outline.js";
+import { DEFAULT_OUTLINE_INSTRUCTIONS, OUTLINE_MAX_SCENES, OUTLINE_MIN_SCENES, applyOutlineReview, normalizeAutomation, planBlockReason, resolvedReviewDuration, reviewFromOutline, reviewWarning } from "./sequence_outline.js";
 import { mediaVisualDescriptor } from "./media_visual.js";
 import { fitTextarea, formatChoiceMarkup, generationButtonMarkup, aspectRatioMarkup, bindAspectRatio, splitMenuMarkup, setSplitMenuOpen, copyButtonMarkup } from "./writer_controls.js";
 
@@ -177,10 +177,11 @@ export function createSequenceWorkspace(host) {
           row.querySelector("[data-outline-read-instruction]").textContent = direction || "No direction";
         } else {
           label.textContent = `New scene ${index + 1}`;
+          const seconds = resolvedReviewDuration(state, outlineReview, scene, index);
           const durationInput = row.querySelector("[data-outline-duration]");
           durationInput.min = String(range.min); durationInput.max = String(range.max);
           durationInput.disabled = controller.busy;
-          if (durationInput.value !== String(scene.duration)) durationInput.value = String(scene.duration);
+          if (durationInput.value !== String(seconds)) durationInput.value = String(seconds);
           const instructionInput = row.querySelector("[data-outline-instruction]");
           instructionInput.disabled = controller.busy;
           if (instructionInput.value !== scene.instruction) instructionInput.value = scene.instruction;
@@ -189,8 +190,8 @@ export function createSequenceWorkspace(host) {
       const warning = reviewWarning(state, outlineReview);
       warningBox.textContent = warning.message;
       warningBox.hidden = !warning.message;
-      const total = outlineReview.scenes.reduce((sum, scene) => {
-        const seconds = scene.keep ? chunksById.get(scene.keepId)?.chunk.duration : scene.duration;
+      const total = outlineReview.scenes.reduce((sum, scene, index) => {
+        const seconds = resolvedReviewDuration(state, outlineReview, scene, index);
         return sum + (Number.isFinite(seconds) ? seconds : 0);
       }, 0);
       box.querySelector("[data-outline-total]").textContent = `${outlineReview.scenes.length} scene${outlineReview.scenes.length === 1 ? "" : "s"} · ${total}s total`
@@ -214,6 +215,7 @@ export function createSequenceWorkspace(host) {
     const raw = Number(el.value);
     const next = el.value !== "" && Number.isFinite(raw) ? Math.max(range.min, Math.min(range.max, Math.round(raw))) : entry.scene.duration;
     entry.scene.duration = next;
+    entry.scene.durationEdited = true;
     el.value = String(next);
     render();
   }

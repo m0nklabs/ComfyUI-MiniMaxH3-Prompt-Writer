@@ -1296,6 +1296,48 @@ test("storyboard review shows KEEP badges, clamps new durations, warns and Apply
   await window.happyDOM.close();
 });
 
+test("storyboard Apply follows a Keep-slot duration changed after planning",async()=>{
+  const done=deferred();let payload,emit;
+  const {window,root,workspace,click,errors,flush}=await sequenceFixture({
+    run:(p,cb)=>{if(p.action==="outline"){payload=p;emit=cb;return done.promise;}return Promise.resolve();},cancel:async()=>{},
+  });
+  const state=workspace.state;
+  addChunk(state);
+  const [a,b]=state.chunks;
+  a.prompt="Accepted prompt";a.duration=6;
+  b.duration=5;
+  state.automation={structure:"keep",count:4,min:2,max:8,durations:false,directions:true};
+  workspace.refresh();
+  click('[data-seq-action="storyboard"]');
+  click('[data-seq-action="outline-plan"]');
+  await flush();
+  const outline={automation:state.automation,duration_range:{min:1,max:15},
+    scenes:[{keep_id:a.id},{duration:5,instruction:"AI direction"}],total_seconds:11,required_seconds:null};
+  emit({type:"outline",operation_id:payload.operation_id,outline});
+  done.resolve();
+  await flush();
+  const review=root.querySelector("[data-outline-review]");
+  const durationInput=review.querySelector("[data-outline-duration]");
+  const total=review.querySelector("[data-outline-total]");
+  assert.equal(durationInput.value,"5");
+  assert.match(total.textContent,/11s total/);
+  click(`[data-chunk="${b.id}"] [data-seq-action="increase"]`);
+  assert.equal(b.duration,6);
+  assert.equal(durationInput.value,"6");
+  assert.match(total.textContent,/12s total/);
+  click('[data-seq-action="outline-apply"]');
+  assert.equal(review.hidden,true);
+  assert.equal(state.chunks.length,2);
+  assert.equal(state.chunks[0],a);
+  assert.equal(a.prompt,"Accepted prompt");
+  assert.equal(state.chunks[1].duration,6);
+  assert.equal(state.chunks[1].instruction,"AI direction");
+  assert.equal(state.chunks[1].instructionSource,"outline");
+  assert.equal(state.chunks[1].prompt,"");
+  assert.deepEqual(errors,[]);
+  await window.happyDOM.close();
+});
+
 test("storyboard review total follows the current KEEP chunk durations",async()=>{
   const done=deferred();let payload,emit;
   const {window,root,workspace,click,errors,flush}=await sequenceFixture({

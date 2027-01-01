@@ -100,7 +100,7 @@ test("reviewFromOutline resolves KEEP display and keeps operator edits ephemeral
   assert.equal(JSON.stringify(state), JSON.stringify(before));
   assert.deepEqual(review.scenes[0], { keep: true, keepId: "a", duration: 6, instruction: "Accepted direction" });
   assert.deepEqual(review.scenes[1], {
-    keep: false, duration: 7, instruction: "A new action", initialInstruction: "A new action", aiInstruction: true,
+    keep: false, duration: 7, instruction: "A new action", initialInstruction: "A new action", aiInstruction: true, durationEdited: false,
   });
   assert.deepEqual(review.scenes[2], { keep: true, keepId: "c", duration: 4, instruction: "" });
   assert.equal(review.totalSeconds, 17);
@@ -334,4 +334,59 @@ test("Apply refuses review edits that shorten the outline below a required absol
   const briefBefore = snapshot(changedBrief);
   assert.throws(() => applyOutlineReview(changedBrief, briefReview), /Creative Brief changed/);
   assert.equal(JSON.stringify(changedBrief), JSON.stringify(briefBefore));
+});
+
+test("Apply resolves untoggled Keep-slot durations from current chunks unless edited in review", () => {
+  const state = fixture();
+  state.automation = { ...DEFAULT_AUTOMATION, structure: "keep", durations: false, directions: true };
+  state.chunks[1].duration = 5;
+  const review = reviewFromOutline(state, {
+    automation: state.automation,
+    duration_range: { min: 1, max: 15 },
+    scenes: [{ keep_id: "a" }, { duration: 5, instruction: "AI direction" }, { keep_id: "c" }],
+    total_seconds: 15,
+    required_seconds: null,
+  });
+  assert.equal(review.scenes[1].durationEdited, false);
+  state.chunks[1].duration = 6;
+  const applied = applyOutlineReview(state, review);
+  assert.equal(applied.count, 3);
+  assert.equal(state.chunks[1].duration, 6);
+  assert.equal(state.chunks[1].instruction, "AI direction");
+  assert.equal(state.chunks[1].instructionSource, "outline");
+  assert.equal(state.chunks[0].prompt, "An accepted complete prompt");
+
+  const override = fixture();
+  override.automation = { ...DEFAULT_AUTOMATION, structure: "keep", durations: false, directions: true };
+  override.chunks[1].duration = 6;
+  const overrideReview = reviewFromOutline(override, {
+    automation: override.automation,
+    duration_range: { min: 1, max: 15 },
+    scenes: [{ keep_id: "a" }, { duration: 5, instruction: "AI direction" }, { keep_id: "c" }],
+    total_seconds: 15,
+    required_seconds: null,
+  });
+  overrideReview.scenes[1].duration = 7;
+  overrideReview.scenes[1].durationEdited = true;
+  applyOutlineReview(override, overrideReview);
+  assert.equal(override.chunks[1].duration, 7);
+  assert.equal(override.chunks[1].instructionSource, "outline");
+
+  const timed = fixture();
+  timed.brief = "Around 16 seconds she leaves.";
+  timed.automation = { ...DEFAULT_AUTOMATION, structure: "keep", durations: false, directions: true };
+  timed.chunks[1].duration = 5;
+  const timedReview = reviewFromOutline(timed, {
+    automation: timed.automation,
+    duration_range: { min: 1, max: 15 },
+    scenes: [{ keep_id: "a" }, { duration: 5, instruction: "AI direction" }, { keep_id: "c" }],
+    total_seconds: 15,
+    required_seconds: 16,
+  });
+  const timedBefore = snapshot(timed);
+  assert.throws(() => applyOutlineReview(timed, timedReview), /totals 15 seconds.*16 seconds/);
+  assert.equal(JSON.stringify(timed), JSON.stringify(timedBefore));
+  timed.chunks[1].duration = 6;
+  applyOutlineReview(timed, timedReview);
+  assert.equal(timed.chunks[1].duration, 6);
 });

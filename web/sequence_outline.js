@@ -42,6 +42,7 @@ export function reviewFromOutline(state, outline) {
       instruction,
       initialInstruction: instruction,
       aiInstruction: automation.directions,
+      durationEdited: false,
     };
   });
   const totalSeconds = Number.isFinite(outline?.total_seconds)
@@ -55,6 +56,24 @@ export function reviewFromOutline(state, outline) {
     requiredSeconds: Number.isFinite(outline?.required_seconds) ? outline.required_seconds : null,
     totalSeconds,
   };
+}
+
+// Duration Apply will actually use: explicit review edits win; otherwise untoggled
+// Keep slots follow the current chunk (and off-duration count modes the current default).
+export function resolvedReviewDuration(state, review, scene, index) {
+  const automation = normalizeAutomation(review?.automation ?? state?.automation);
+  const range = normalizeDurationRange(state?.durationRange);
+  const chunks = Array.isArray(state?.chunks) ? state.chunks : [];
+  if (scene?.keep) {
+    const chunk = chunks.find(item => item.id === scene.keepId);
+    return Number.isInteger(chunk?.duration) ? chunk.duration : 0;
+  }
+  if (scene?.durationEdited === true || automation.durations) return scene?.duration;
+  if (automation.structure === "keep") {
+    const current = chunks[index];
+    return Number.isInteger(current?.duration) ? current.duration : scene?.duration;
+  }
+  return duration(state?.defaultDuration, range);
 }
 
 // What Apply would remove or clear, so the review can warn before the operator commits.
@@ -110,7 +129,8 @@ export function applyOutlineReview(state, review) {
       keepOrder.push(id);
       return;
     }
-    if (!Number.isInteger(scene.duration) || scene.duration < range.min || scene.duration > range.max) {
+    const seconds = resolvedReviewDuration(state, review, scene, index);
+    if (!Number.isInteger(seconds) || seconds < range.min || seconds > range.max) {
       throw Error(`Storyboard scene ${index + 1} duration must be a whole number from ${range.min} to ${range.max} seconds.`);
     }
     if (typeof scene.instruction !== "string") throw Error(`Storyboard scene ${index + 1} direction must be text.`);
@@ -136,13 +156,13 @@ export function applyOutlineReview(state, review) {
       }
     });
   }
-  const totalSeconds = scenes.reduce((sum, scene) => sum + (scene.keep ? byId.get(scene.keepId).duration : scene.duration), 0);
+  const totalSeconds = scenes.reduce((sum, scene, index) => sum + resolvedReviewDuration(state, review, scene, index), 0);
   if (Number.isFinite(review.requiredSeconds) && totalSeconds < review.requiredSeconds) {
     throw Error(`The storyboard totals ${totalSeconds} seconds, but the Creative Brief references an explicit event at ${review.requiredSeconds} seconds. Nothing was applied; increase the review durations or regenerate.`);
   }
   const droppedSet = new Set(chunks.filter(chunk => !keepSeen.has(chunk.id)).map(chunk => chunk.id));
   const clearedAnchors = [];
-  const next = scenes.map(scene => {
+  const next = scenes.map((scene, index) => {
     if (scene.keep) {
       const chunk = byId.get(scene.keepId);
       const directives = Array.isArray(chunk.directives) ? chunk.directives : [];
@@ -152,7 +172,7 @@ export function applyOutlineReview(state, review) {
       }
       return chunk;
     }
-    const chunk = newChunk(scene.duration, range);
+    const chunk = newChunk(resolvedReviewDuration(state, review, scene, index), range);
     chunk.instruction = scene.instruction;
     chunk.instructionSource = scene.aiInstruction && scene.instruction.trim() && scene.instruction === scene.initialInstruction
       ? "outline" : "manual";
