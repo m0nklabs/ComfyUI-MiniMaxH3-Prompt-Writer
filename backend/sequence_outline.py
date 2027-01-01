@@ -16,6 +16,8 @@ OUTLINE_MIN_SCENES = 1
 OUTLINE_MAX_SCENES = 12
 OUTLINE_INSTRUCTION_MAX = 4000
 OUTLINE_INSTRUCTIONS_MAX = 32000
+DEFAULT_MAX_CHUNKS = 24
+MAX_SEQUENCE_CHUNKS = 100
 DEFAULT_DURATION_MIN = 1
 DEFAULT_DURATION_MAX = 15
 
@@ -60,11 +62,25 @@ def _error(reason, message, **details):
 
 
 def is_keep_chunk(chunk):
-    """A chunk is fixed when it is locked or already has a non-empty prompt."""
+    """A chunk is fixed when locked, prompted or its non-empty direction is locked."""
     if not isinstance(chunk, dict):
         return False
     prompt = chunk.get("prompt")
-    return bool(chunk.get("locked") or (isinstance(prompt, str) and prompt.strip()))
+    instruction = chunk.get("instruction")
+    return bool(chunk.get("locked")
+                or (isinstance(prompt, str) and prompt.strip())
+                or (chunk.get("instructionLocked") is True
+                    and isinstance(instruction, str) and instruction.strip()))
+
+
+def effective_max_chunks(state):
+    """Configured scene maximum; legacy drafts without maxChunks keep their current size."""
+    value = state.get("maxChunks") if isinstance(state, dict) else None
+    if isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= MAX_SEQUENCE_CHUNKS:
+        return value
+    chunks = state.get("chunks") if isinstance(state, dict) else None
+    count = len(chunks) if isinstance(chunks, list) else 0
+    return max(DEFAULT_MAX_CHUNKS, count)
 
 
 def normalize_automation(value):
@@ -435,6 +451,15 @@ def parse_outline(text, state):
                 received_scenes=len(scenes),
                 expected_scenes=expected,
             )
+    limit = effective_max_chunks(state)
+    if len(scenes) > limit:
+        _error(
+            "scene_count",
+            f"The model returned {len(scenes)} storyboard scenes, above the configured maximum of {limit}. "
+            "Raise the maximum scenes or lower the storyboard scene count.",
+            received_scenes=len(scenes),
+            maximum=limit,
+        )
 
     entries = []
     for scene_number, scene in enumerate(scenes, 1):
@@ -490,7 +515,8 @@ def parse_outline(text, state):
         if keep_id not in keep_ids:
             _error(
                 "non_keep_id",
-                f"The outline keeps scene {keep_id!r}, but that scene is not fixed: it has an empty prompt and is not locked.",
+                f"The outline keeps scene {keep_id!r}, but that scene is not fixed: it has an empty prompt, "
+                "no locked direction and no KEEP lock.",
                 scene=scene_number,
                 keep_id=keep_id,
             )

@@ -27,7 +27,15 @@ async def run_sequence(body, services, emit):
     if body["action"] == "outline":
         await _run_outline_sequence(body, state, services, emit)
         return
-    targets = [i for i,c in enumerate(state["chunks"]) if body["action"] == "all" or ((not c["prompt"].strip() or c.get("attention")) if body["action"] == "missing" else c["id"] == body["chunk_id"])]
+    def is_target(chunk):
+        if chunk.get("promptLocked"):
+            return False
+        if body["action"] == "all":
+            return True
+        if body["action"] == "missing":
+            return not chunk["prompt"].strip() or bool(chunk.get("attention"))
+        return chunk["id"] == body["chunk_id"]
+    targets = [i for i, c in enumerate(state["chunks"]) if is_target(c)]
     if not targets:
         return
     if body["action"] in {"all", "missing"}:
@@ -101,6 +109,11 @@ async def run_sequence(body, services, emit):
             action_plan = dict(zip(targets, steps))
             if planning_request["mark_continuations"]:
                 mark_sustained_runs(action_plan, state)
+            await emit({"type": "plan", "steps": [
+                {"chunk_id": state["chunks"][index]["id"], "chunk_index": index + 1,
+                 "progression": action_plan[index]["progression"], "ending": action_plan[index]["ending"]}
+                for index in targets
+            ]})
             if result.get("lifecycle_warning"):
                 await emit({"type": "warning", "message": result["lifecycle_warning"]})
         for index in targets:
