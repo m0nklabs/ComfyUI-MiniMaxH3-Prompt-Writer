@@ -1727,6 +1727,53 @@ test("scene frame anchors assign ready images, reject invalid media and respect 
   await window.happyDOM.close();
 });
 
+test("scene frame anchors preserve an existing start anchor", async () => {
+  const {window,root,workspace,click,errors}=await sequenceFixture(), s=workspace.state;
+  addChunk(s); workspace.refresh();
+  const [a,b]=s.chunks;
+  b.directives=[{type:"start_anchor",target:a.id}];
+  workspace.refresh();
+  const middle=root.querySelector(`[data-chunk="${b.id}"]`);
+  middle.querySelector('[data-key="scene-first"] [data-seq-action="select-media"]').click();
+  click('[data-asset-id="a"]');
+  assert.deepEqual(b.directives,[
+    {type:"start_anchor",target:a.id},
+    {type:"frame_anchor",role:"first",asset:"a"},
+  ]);
+  assert.equal(middle.querySelector('[data-seq-directive="start_anchor"]').checked,true);
+  middle.querySelector('[data-key="scene-last"] [data-seq-action="select-media"]').click();
+  click('[data-asset-id="b"]');
+  assert.deepEqual(b.directives,[
+    {type:"start_anchor",target:a.id},
+    {type:"frame_anchor",role:"first",asset:"a"},
+    {type:"frame_anchor",role:"last",asset:"b"},
+  ]);
+  assert.deepEqual(errors,[]);
+  await window.happyDOM.close();
+});
+
+test("clearing prompts resets history provenance stacks before a later reload", async () => {
+  const {window,root,workspace,input}=await sequenceFixture(), s=workspace.state, c=s.chunks[0];
+  c.prompt="old prompt"; c.promptSource="ai";
+  c.undo=["older prompt"]; c.undoSource=["ai"];
+  c.redo=["redo prompt"]; c.redoSource=["manual"];
+  workspace.refresh();
+  const clear=window.document.createElement("button");
+  clear.dataset.clearPrompts=""; root.append(clear); clear.click();
+  assert.equal(c.prompt,""); assert.equal(c.promptSource,"manual"); assert.equal(c.promptLocked,false);
+  assert.deepEqual([c.undo,c.undoSource,c.redo,c.redoSource],[[],[],[],[]]);
+  input(root.querySelector(`[data-chunk="${c.id}"] [data-seq-prompt]`),"manual after clear");
+  replacePrompt(c,"AI after clear");
+  const reloaded=loadSequence({getItem:()=>JSON.stringify(s)}).chunks[0];
+  assert.deepEqual(reloaded.undo,["manual after clear"]);
+  assert.deepEqual(reloaded.undoSource,["manual"]);
+  revisePrompt(reloaded,"undo");
+  assert.equal(reloaded.prompt,"manual after clear");
+  assert.equal(reloaded.promptSource,"manual");
+  assert.equal(reloaded.promptLocked,true);
+  await window.happyDOM.close();
+});
+
 test("plan controller events map snake-case steps, filter malformed entries and leave prompts alone", async () => {
   const state=newSequence(); addChunk(state); state.chunks.forEach((c,i)=>{c.prompt=`keep ${i}`;});
   const pending=deferred(); let payload,emit; const changes=[], errors=[];

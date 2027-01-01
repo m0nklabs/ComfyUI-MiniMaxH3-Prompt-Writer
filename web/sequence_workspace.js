@@ -504,7 +504,7 @@ export function createSequenceWorkspace(host) {
       const index=state.chunks.findIndex(chunk=>chunk.id===c.id);
       const shadowed=(role==="first" && index===0 && !!state.first) || (role==="last" && index===state.chunks.length-1 && !!state.last);
       if(shadowed) { host.error(new Error(`The global ${role==="first"?"First":"Last"} frame takes precedence on this scene. Clear the global frame to use a scene frame.`)); return; }
-      addDirective(c,{type:"frame_anchor",role,asset:id});
+      addDirective(c,{type:"frame_anchor",role,asset:id},earlierIds(c));
       selection=null; showNotice(""); changed(); return;
     }
     if(c) assignReference(state,c,id,target.previous);
@@ -714,7 +714,7 @@ export function createSequenceWorkspace(host) {
     if(!host.ownsWorkspace && el.closest("[data-workspace]")) setEnabled(false);
     if(el.closest("[data-clear-prompts], [data-clear-all]")) {
       event.stopImmediatePropagation(); if(controller.busy) return;
-      state.brief=""; state.chunks.forEach(c=>{c.prompt="";c.promptSource="manual";c.promptLocked=false;delete c.attention;c.undo=[];c.redo=[];}); left.querySelector("[data-seq-brief]").value=""; changed();
+      state.brief=""; state.chunks.forEach(c=>{c.prompt="";c.promptSource="manual";c.promptLocked=false;delete c.attention;c.undo=[];c.undoSource=[];c.redo=[];c.redoSource=[];}); left.querySelector("[data-seq-brief]").value=""; changed();
       if(el.closest("[data-clear-all]")) host.clearMedia();
     }
     if(controller.busy && el.closest("[data-open-settings], [data-open-settings-header], .h3ps-generation-options, [data-model-picker]")) event.stopImmediatePropagation();
