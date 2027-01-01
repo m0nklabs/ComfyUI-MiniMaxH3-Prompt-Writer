@@ -56,6 +56,7 @@ export function duplicateChunk(state, id) {
     prompt: typeof source.prompt === "string" ? source.prompt : "",
     promptSource: source.promptSource === "ai" ? "ai" : "manual",
     promptLocked: source.promptLocked === true,
+    ...(typeof source.attention === "string" && source.attention ? { attention: source.attention.slice(0, 8000) } : {}),
     additions: [...(Array.isArray(source.additions) ? source.additions : [])],
     exclusions: [...(Array.isArray(source.exclusions) ? source.exclusions : [])],
     directives: (Array.isArray(source.directives) ? source.directives : []).map(cloneDirective),

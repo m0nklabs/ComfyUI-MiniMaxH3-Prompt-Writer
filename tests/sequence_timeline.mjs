@@ -308,7 +308,7 @@ test("duplicateChunk copies scene content under a fresh id and resets history", 
   assert.deepEqual(copy.undoSource, []);
   assert.deepEqual(copy.redo, []);
   assert.deepEqual(copy.redoSource, []);
-  assert.equal("attention" in copy, false);
+  assert.equal(copy.attention, "fix");
   assert.equal(source.attention, "fix");
   copy.directives[0].asset = "b";
   assert.equal(source.directives[0].asset, "a");

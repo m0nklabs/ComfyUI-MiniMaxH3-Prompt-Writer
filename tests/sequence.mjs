@@ -2045,7 +2045,9 @@ test("duplicate scene inserts a full copy after its source and respects the scen
   assert.equal(copy.instruction,"Direction A"); assert.equal(copy.instructionSource,"outline"); assert.equal(copy.instructionLocked,true);
   assert.equal(copy.prompt,"Prompt A"); assert.equal(copy.promptSource,"ai"); assert.equal(copy.promptLocked,true); assert.equal(copy.locked,true);
   assert.deepEqual(copy.additions,["v"]); assert.deepEqual(copy.exclusions,["a"]); assert.deepEqual(copy.directives,[{type:"frame_anchor",role:"first",asset:"a"},{type:"camera"}]);
-  assert.deepEqual(copy.undo,[]); assert.deepEqual(copy.redo,[]); assert.equal("attention" in copy,false);
+  assert.deepEqual(copy.undo,[]); assert.deepEqual(copy.redo,[]); assert.equal(copy.attention,"fix");
+  assert.equal(root.querySelector(`[data-chunk="${copy.id}"] [data-seq-attention]`).hidden,false);
+  assert.match(root.querySelector(`[data-chunk="${copy.id}"] [data-seq-help]`).textContent,/fix/);
   assert.deepEqual([...root.querySelectorAll("[data-chunk]")].map(el=>el.dataset.chunk),s.chunks.map(c=>c.id));
   assert.deepEqual(loadSequence(window.localStorage).chunks.map(c=>c.id),s.chunks.map(c=>c.id));
   s.maxChunks=3; workspace.refresh();
@@ -2066,6 +2068,28 @@ test("duplicate scene inserts a full copy after its source and respects the scen
   assert.equal(root.querySelector('[data-seq-action="add"]').disabled,false);
   assert.equal(root.querySelector(`[data-chunk="${a.id}"] [data-seq-action="duplicate"]`).disabled,false);
   assert.equal(errors.length,2);
+  await window.happyDOM.close();
+});
+
+test("duplicating a prompt that needs attention keeps it queued for missing retries", async () => {
+  const {window,root,workspace,click,flush,requests}=await sequenceFixture({run:async(p,emit)=>{
+    requests.push(p);
+    for(const c of p.sequence.chunks.filter(c=>p.action==="all"||(p.action==="missing"&&(!c.prompt.trim()||c.attention))||c.id===p.chunk_id))
+      emit({type:"chunk",operation_id:p.operation_id,chunk_id:c.id,prompt:"AI "+c.id});
+  }});
+  const s=workspace.state; addChunk(s);
+  const [a,b]=s.chunks;
+  a.prompt="needs a retry"; a.promptSource="ai"; a.attention="fix"; b.prompt="";
+  workspace.refresh();
+  click(`[data-chunk="${a.id}"] [data-seq-action="duplicate"]`);
+  const copy=s.chunks[1];
+  assert.equal(copy.attention,"fix");
+  click('[data-seq-generate]'); await flush();
+  assert.equal(requests.at(-1).action,"missing");
+  assert.equal(a.prompt,"AI "+a.id);
+  assert.equal(copy.prompt,"AI "+copy.id);
+  assert.equal("attention" in copy,false);
+  assert.equal(root.querySelector(`[data-chunk="${copy.id}"] [data-seq-attention]`).hidden,true);
   await window.happyDOM.close();
 });
 
