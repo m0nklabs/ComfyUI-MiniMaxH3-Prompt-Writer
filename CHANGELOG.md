@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.0 - 2027-01-01
+
+### Sequence
+
+- Added an optional AI storyboard stage with separate Outline Instructions, off-by-default automation settings for scene structure (keep, exact count, or a min–max range up to 12 scenes), AI-chosen durations inside the chunk duration range, and AI-written scene directions.
+- **Plan storyboard** streams under the existing request lease and **Cancel** control, validates a strict outline JSON contract without repair or fallback, and opens an explicit review with clamped duration steppers, editable directions, KEEP badges, warnings for dropped chunks and cleared start anchors, plus **Apply to sequence**, **Regenerate**, and **Discard**. Outlines never auto-apply; failures leave the sequence unchanged.
+- KEEP scenes (non-empty prompt or the new KEEP lock) are preserved and counted. Apply creates new empty chunks for the remaining scenes, drops unlocked chunks, and clears start anchors that pointed to dropped scenes.
+- Explicit absolute times in the Creative Brief (`MM:SS(.mmm)`, seconds, minutes) now constrain the storyboard total. Impossible settings or outlines fail with a timing conflict instead of shifting events. Applied AI durations update the timeline, and later prompts state the chunk duration through the existing duration contract. Existing prompts are not rewritten.
+- AI-written directions no longer disable automatic sequence continuity planning; direction provenance is tracked per chunk as manual or outline.
+- Drafts, Save work, and History now persist automation settings, Outline Instructions, KEEP locks, and direction provenance with backward-compatible defaults. History search includes Outline Instructions.
+
 ## 0.5.3 - 2027-01-01
 
 ### Sequence
