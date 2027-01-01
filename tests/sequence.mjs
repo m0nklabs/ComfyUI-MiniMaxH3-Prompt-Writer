@@ -728,7 +728,7 @@ test("duration range defaults clamp chunks and defaultDuration while duration() 
 });
 
 test("scene directives validate the catalog and reach sequenceInputs without history",()=>{
-  assert.deepEqual(DIRECTIVE_TYPES,["start_anchor","camera","shots","dialogue","music","text","end_hold"]);
+  assert.deepEqual(DIRECTIVE_TYPES,["start_anchor","frame_anchor","camera","shots","dialogue","music","text","end_hold"]);
   assert.doesNotThrow(()=>validateChunkDirectives([{type:"camera"},{type:"shots"},{type:"dialogue"},{type:"music"},{type:"text"},{type:"end_hold"},{type:"start_anchor",target:"a"}],["a","b"]));
   for(const bad of [
     [{type:"frame_anchor"}], [{type:"camera",target:"a"}], [{type:"camera"},{type:"camera"}],

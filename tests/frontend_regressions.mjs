@@ -13,6 +13,7 @@ import { aspectRatioMarkup, splitMenuMarkup } from "../web/writer_controls.js";
 import './media_visual.mjs';
 import './sequence.mjs';
 import "./sequence_outline.mjs";
+import "./sequence_timeline.mjs";
 import "./writer_async.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";

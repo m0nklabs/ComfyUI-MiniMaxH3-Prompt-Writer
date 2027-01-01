@@ -58,6 +58,8 @@ export function setSequenceFormat(state, format) {
 export const MAX_CHUNK_DURATION = 15;
 export const MIN_CHUNK_DURATION = 1;
 export const DEFAULT_DURATION_RANGE = Object.freeze({ min: MIN_CHUNK_DURATION, max: MAX_CHUNK_DURATION });
+export const DEFAULT_MAX_CHUNKS = 24;
+export const MAX_SEQUENCE_CHUNKS = 100;
 
 export const OUTLINE_MIN_SCENES = 1;
 export const OUTLINE_MAX_SCENES = 12;
@@ -81,7 +83,54 @@ export function normalizeAutomation(value) {
 export function normalizeOutlineInstructions(value) {
   return typeof value === "string" ? value.slice(0, 32000) : DEFAULT_OUTLINE_INSTRUCTIONS;
 }
-export const isKeepChunk = chunk => Boolean(chunk && (chunk.locked || (typeof chunk.prompt === "string" && chunk.prompt.trim())));
+export const isKeepChunk = chunk => Boolean(chunk && (chunk.locked
+  || (typeof chunk.prompt === "string" && chunk.prompt.trim())
+  || (chunk.instructionLocked === true && typeof chunk.instruction === "string" && chunk.instruction.trim())));
+
+export function normalizeMaxChunks(value) {
+  return Number.isInteger(value) && value >= 1 && value <= MAX_SEQUENCE_CHUNKS ? value : DEFAULT_MAX_CHUNKS;
+}
+export function maxChunksFor(state) {
+  return normalizeMaxChunks(state?.maxChunks);
+}
+export function canAddChunk(state) {
+  return Array.isArray(state?.chunks) && state.chunks.length < maxChunksFor(state);
+}
+export function normalizePlanPreview(value, chunkIds = null) {
+  if (!Array.isArray(value)) return null;
+  const allowed = chunkIds instanceof Set ? chunkIds : Array.isArray(chunkIds) ? new Set(chunkIds) : null;
+  const seen = new Set(), steps = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const chunkId = typeof item.chunkId === "string" && item.chunkId ? item.chunkId : null;
+    const progression = typeof item.progression === "string" ? item.progression.slice(0, 4000) : "";
+    const ending = typeof item.ending === "string" ? item.ending.slice(0, 4000) : "";
+    if (!chunkId || !progression.trim() || !ending.trim() || seen.has(chunkId) || (allowed && !allowed.has(chunkId))) continue;
+    seen.add(chunkId);
+    steps.push({ chunkId, progression, ending });
+  }
+  return steps.length ? steps : null;
+}
+export function prunePlanPreview(state) {
+  if (!state || typeof state !== "object") return null;
+  state.planPreview = normalizePlanPreview(state.planPreview, (Array.isArray(state.chunks) ? state.chunks : []).map(chunk => chunk?.id));
+  return state.planPreview;
+}
+export function clearConflictingFrameAnchors(state) {
+  const chunks = Array.isArray(state?.chunks) ? state.chunks : [];
+  if (!chunks.length) return [];
+  const cleared = [];
+  const remove = (chunk, role) => {
+    if (!chunk || !Array.isArray(chunk.directives)) return;
+    const directives = chunk.directives.filter(item => !(item?.type === "frame_anchor" && item.role === role));
+    if (directives.length === chunk.directives.length) return;
+    chunk.directives = directives;
+    cleared.push({ chunkId: chunk.id, role });
+  };
+  if (state.first) remove(chunks[0], "first");
+  if (state.last) remove(chunks[chunks.length - 1], "last");
+  return cleared;
+}
 
 export function normalizeDurationRange(value) {
   const integer = (raw, fallback) => Number.isInteger(raw) && raw >= MIN_CHUNK_DURATION && raw <= MAX_CHUNK_DURATION ? raw : fallback;
@@ -101,8 +150,15 @@ export function applyDurationRange(state, value) {
   return range;
 }
 
-export const DIRECTIVE_TYPES = Object.freeze(["start_anchor", "camera", "shots", "dialogue", "music", "text", "end_hold"]);
+export const DIRECTIVE_TYPES = Object.freeze(["start_anchor", "frame_anchor", "camera", "shots", "dialogue", "music", "text", "end_hold"]);
+export const FRAME_ANCHOR_ROLES = Object.freeze(["first", "last"]);
 const DIRECTIVE_TYPE_SET = new Set(DIRECTIVE_TYPES);
+const copyDirective = directive => {
+  if (directive.type === "start_anchor") return { type: "start_anchor", target: directive.target };
+  if (directive.type === "frame_anchor") return { type: "frame_anchor", role: directive.role, asset: directive.asset };
+  return { type: directive.type };
+};
+const directiveKey = directive => directive.type === "frame_anchor" ? `frame_anchor:${directive.role}` : directive.type;
 
 export function directiveError(directive, earlierIds = []) {
   if (!directive || typeof directive !== "object" || Array.isArray(directive)) return "Each scene directive must be an object.";
@@ -114,6 +170,12 @@ export function directiveError(directive, earlierIds = []) {
     if (!earlierIds.includes(directive.target)) return "The start_anchor target must be a scene strictly earlier in the sequence.";
     return null;
   }
+  if (directive.type === "frame_anchor") {
+    if (keys.length !== 3 || !keys.includes("type") || !keys.includes("role") || !keys.includes("asset")) return "The frame_anchor directive accepts only type, role and asset.";
+    if (!FRAME_ANCHOR_ROLES.includes(directive.role)) return 'The frame_anchor role must be "first" or "last".';
+    if (typeof directive.asset !== "string" || !directive.asset) return "The frame_anchor directive needs a media asset id.";
+    return null;
+  }
   if (keys.length !== 1 || keys[0] !== "type") return `The ${directive.type} directive accepts only type.`;
   return null;
 }
@@ -123,9 +185,12 @@ export function validateChunkDirectives(directives, earlierIds = []) {
   return directives.map(directive => {
     const error = directiveError(directive, earlierIds);
     if (error) throw Error(error);
-    if (seen.has(directive.type)) throw Error(`Duplicate scene directive type "${directive.type}".`);
-    seen.add(directive.type);
-    return directive.type === "start_anchor" ? { type: "start_anchor", target: directive.target } : { type: directive.type };
+    const key = directiveKey(directive);
+    if (seen.has(key)) throw Error(directive.type === "frame_anchor"
+      ? `Duplicate frame_anchor directive for the ${directive.role} frame.`
+      : `Duplicate scene directive type "${directive.type}".`);
+    seen.add(key);
+    return copyDirective(directive);
   });
 }
 export function validateSequenceDirectives(chunks) {
@@ -141,9 +206,11 @@ export function sanitizeChunkDirectives(directives, earlierIds = []) {
   if (!Array.isArray(directives)) return [];
   const seen = new Set(), result = [];
   for (const directive of directives) {
-    if (directiveError(directive, earlierIds) || seen.has(directive.type)) continue;
-    seen.add(directive.type);
-    result.push(directive.type === "start_anchor" ? { type: "start_anchor", target: directive.target } : { type: directive.type });
+    if (!directive || directiveError(directive, earlierIds)) continue;
+    const key = directiveKey(directive);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(copyDirective(directive));
   }
   return result;
 }
@@ -151,14 +218,18 @@ export function addDirective(chunk, directive, earlierIds = []) {
   const error = directiveError(directive, earlierIds);
   if (error) throw Error(error);
   const current = Array.isArray(chunk.directives) ? chunk.directives : [];
-  const next = current.filter(item => item?.type !== directive.type);
-  next.push(directive.type === "start_anchor" ? { type: "start_anchor", target: directive.target } : { type: directive.type });
-  chunk.directives = sanitizeChunkDirectives(next, earlierIds).sort((a, b) => DIRECTIVE_TYPES.indexOf(a.type) - DIRECTIVE_TYPES.indexOf(b.type));
+  const next = current.filter(item => item?.type !== directive.type
+    || (directive.type === "frame_anchor" && item?.role !== directive.role));
+  next.push(copyDirective(directive));
+  chunk.directives = sanitizeChunkDirectives(next, earlierIds).sort((a, b) =>
+    DIRECTIVE_TYPES.indexOf(a.type) - DIRECTIVE_TYPES.indexOf(b.type)
+    || (a.type === "frame_anchor" ? FRAME_ANCHOR_ROLES.indexOf(a.role) - FRAME_ANCHOR_ROLES.indexOf(b.role) : 0));
   return chunk.directives;
 }
-export function removeDirective(chunk, type) {
+export function removeDirective(chunk, type, role = null) {
   const current = Array.isArray(chunk.directives) ? chunk.directives : [];
-  chunk.directives = current.filter(item => item?.type !== type);
+  chunk.directives = current.filter(item => item?.type !== type
+    || (type === "frame_anchor" && FRAME_ANCHOR_ROLES.includes(role) && item.role !== role));
   return chunk.directives;
 }
 
@@ -209,12 +280,12 @@ export function instructionConflicts(instruction, directives = []) {
 }
 
 export function newChunk(seconds = 10, range = DEFAULT_DURATION_RANGE) {
-  return { id: createSessionId(), duration: duration(seconds, range), instruction: "", instructionSource: "manual", prompt: "", additions: [], exclusions: [], undo: [], redo: [], directives: [], locked: false };
+  return { id: createSessionId(), duration: duration(seconds, range), instruction: "", instructionSource: "manual", instructionLocked: false, prompt: "", promptSource: "manual", promptLocked: false, additions: [], exclusions: [], undo: [], undoSource: [], redo: [], redoSource: [], directives: [], locked: false };
 }
 export const INITIAL_SEQUENCE_BRIEF = `An animated character sings while moving naturally through a simple scene.
 Around 6 seconds, the character starts a small dance and keeps singing through the end.`;
 export function newSequence() {
-  return { version: 1, outputFormat: "official", brief: INITIAL_SEQUENCE_BRIEF, instructions: DEFAULT_SEQUENCE_INSTRUCTIONS, outlineInstructions: DEFAULT_OUTLINE_INSTRUCTIONS, automation: { ...DEFAULT_AUTOMATION }, defaultDuration: 10, durationRange: { ...DEFAULT_DURATION_RANGE }, aspectRatio: "16:9", first: null, last: null, references: [], chunks: [newChunk()], copyFormat: { format: "prompts", template: "{prompt}", separator: "\n\n" } };
+  return { version: 1, outputFormat: "official", brief: INITIAL_SEQUENCE_BRIEF, instructions: DEFAULT_SEQUENCE_INSTRUCTIONS, outlineInstructions: DEFAULT_OUTLINE_INSTRUCTIONS, automation: { ...DEFAULT_AUTOMATION }, defaultDuration: 10, durationRange: { ...DEFAULT_DURATION_RANGE }, maxChunks: DEFAULT_MAX_CHUNKS, planPreview: null, aspectRatio: "16:9", first: null, last: null, references: [], chunks: [newChunk()], copyFormat: { format: "prompts", template: "{prompt}", separator: "\n\n" } };
 }
 export function timeline(state) {
   let start = 0;
@@ -225,7 +296,12 @@ export function timeline(state) {
     return item;
   });
 }
-export function addChunk(state) { state.chunks.push(newChunk(state.defaultDuration, state.durationRange)); }
+export function addChunk(state) {
+  if (!canAddChunk(state)) throw Error(`Scene limit of ${maxChunksFor(state)} reached. Raise the maximum scenes before adding more.`);
+  const chunk = newChunk(state.defaultDuration, state.durationRange);
+  state.chunks.push(chunk);
+  return chunk;
+}
 export function deleteChunk(state, id) {
   if (state.chunks.length <= 1 || !state.chunks.some(c => c.id === id)) return { deleted: null, clearedAnchors: [] };
   state.chunks = state.chunks.filter(c => c.id !== id);
@@ -235,7 +311,9 @@ export function deleteChunk(state, id) {
     chunk.directives = chunk.directives.filter(d => !(d?.type === "start_anchor" && d.target === id));
     clearedAnchors.push(chunk.id);
   }
-  return { deleted: id, clearedAnchors };
+  prunePlanPreview(state);
+  const clearedFrames = clearConflictingFrameAnchors(state);
+  return clearedFrames.length ? { deleted: id, clearedAnchors, clearedFrames } : { deleted: id, clearedAnchors };
 }
 export function effectiveMedia(state, id, assets) {
   const index = state.chunks.findIndex(c => c.id === id);
@@ -243,8 +321,12 @@ export function effectiveMedia(state, id, assets) {
   if (!chunk) return [];
   const selected = [...new Set([...state.references.filter(a => !chunk.exclusions.includes(a)), ...chunk.additions])];
   const items = selected.map(assetId => ({ assetId, role: "Reference" }));
-  if (index === 0 && state.first) items.unshift({ assetId: state.first, role: "First frame" });
-  if (index === state.chunks.length - 1 && state.last) items.push({ assetId: state.last, role: "Last frame" });
+  const directives = Array.isArray(chunk.directives) ? chunk.directives : [];
+  const scoped = role => directives.find(directive => directive?.type === "frame_anchor" && directive.role === role)?.asset;
+  const first = index === 0 && state.first ? state.first : scoped("first");
+  const last = index === state.chunks.length - 1 && state.last ? state.last : scoped("last");
+  if (first) items.unshift({ assetId: first, role: "First frame" });
+  if (last) items.push({ assetId: last, role: "Last frame" });
   const counters = { image: 0, video: 0, audio: 0 };
   return items.map(item => {
     const asset = assets.find(a => a.id === item.assetId);
@@ -286,15 +368,23 @@ export function aggregate(state, { format = "prompts", template = "{prompt}", se
 }
 export function replacePrompt(chunk, prompt) {
   (chunk.undo ||= []).push(chunk.prompt);
-  chunk.redo = [];
+  (chunk.undoSource ||= []).push(chunk.promptSource === "ai" ? "ai" : "manual");
+  chunk.redo = []; chunk.redoSource = [];
   chunk.prompt = prompt;
+  chunk.promptSource = "ai";
+  chunk.promptLocked = false;
   delete chunk.attention;
 }
 export function revisePrompt(chunk, direction) {
   const source = chunk[direction];
   if (!source?.length) return;
-  (chunk[direction === "undo" ? "redo" : "undo"] ||= []).push(chunk.prompt);
+  const opposite = direction === "undo" ? "redo" : "undo";
+  const sources = direction === "undo" ? (chunk.undoSource ||= []) : (chunk.redoSource ||= []);
+  const oppositeSources = direction === "undo" ? (chunk.redoSource ||= []) : (chunk.undoSource ||= []);
+  oppositeSources.push(chunk.promptSource === "ai" ? "ai" : "manual");
+  (chunk[opposite] ||= []).push(chunk.prompt);
   chunk.prompt = source.pop();
+  chunk.promptSource = sources.length && sources.pop() === "ai" ? "ai" : "manual";
   delete chunk.attention;
 }
 export function removeReference(state, chunk, id) {
@@ -308,21 +398,30 @@ export function assignReference(state, chunk, id, previous = null) {
 }
 export function reconcileMedia(state, assets) {
   const available = new Set(assets.map(a => a.id));
-  const before = JSON.stringify([state.first, state.last, state.references, state.chunks.map(c => [c.additions,c.exclusions])]);
+  const images = new Set(assets.filter(a => a.type === "image").map(a => a.id));
+  const fingerprint = () => JSON.stringify([state.first, state.last, state.references,
+    state.chunks.map(c => [c.additions, c.exclusions, (c.directives || []).map(d => d?.type === "frame_anchor" ? [d.role, d.asset] : null)])]);
+  const before = fingerprint();
   for (const key of ["first", "last"]) if (!available.has(state[key])) state[key] = null;
   state.references = state.references.filter(id => available.has(id));
-  for (const c of state.chunks) for (const key of ["additions", "exclusions"]) c[key] = c[key].filter(id => available.has(id));
-  return before !== JSON.stringify([state.first, state.last, state.references, state.chunks.map(c => [c.additions,c.exclusions])]);
+  for (const c of state.chunks) {
+    for (const key of ["additions", "exclusions"]) c[key] = c[key].filter(id => available.has(id));
+    if (Array.isArray(c.directives)) {
+      const directives = c.directives.filter(d => !(d?.type === "frame_anchor" && (!available.has(d.asset) || !images.has(d.asset))));
+      if (directives.length !== c.directives.length) c.directives = directives;
+    }
+  }
+  return before !== fingerprint();
 }
 export function sequenceInputs(state) {
-  const {version, brief, instructions, outlineInstructions, automation, defaultDuration, durationRange, aspectRatio, first, last, references, outputFormat} = state;
+  const {version, brief, instructions, outlineInstructions, automation, defaultDuration, durationRange, maxChunks, aspectRatio, first, last, references, outputFormat} = state;
   const earlier = [];
-  const chunks = state.chunks.map(({id,duration,instruction,instructionSource,prompt,additions,exclusions,attention,directives,locked}) => {
-    const item = {id,duration,instruction,instructionSource:instructionSource === "outline" ? "outline" : "manual",prompt,additions,exclusions,directives:sanitizeChunkDirectives(directives, earlier),locked:locked === true,...(attention ? {attention} : {})};
+  const chunks = state.chunks.map(({id,duration,instruction,instructionSource,instructionLocked,prompt,promptSource,promptLocked,additions,exclusions,attention,directives,locked}) => {
+    const item = {id,duration,instruction,instructionSource:instructionSource === "outline" ? "outline" : "manual",instructionLocked:instructionLocked === true,prompt,promptSource:promptSource === "ai" ? "ai" : "manual",promptLocked:promptLocked === true,additions,exclusions,directives:sanitizeChunkDirectives(directives, earlier),locked:locked === true,...(attention ? {attention} : {})};
     earlier.push(id);
     return item;
   });
-  return {version, brief, instructions, outlineInstructions:normalizeOutlineInstructions(outlineInstructions), automation:normalizeAutomation(automation), defaultDuration, durationRange:normalizeDurationRange(durationRange), aspectRatio, first, last, references, outputFormat:outputFormat || "official", chunks};
+  return {version, brief, instructions, outlineInstructions:normalizeOutlineInstructions(outlineInstructions), automation:normalizeAutomation(automation), defaultDuration, durationRange:normalizeDurationRange(durationRange), maxChunks:normalizeMaxChunks(maxChunks), aspectRatio, first, last, references, outputFormat:outputFormat || "official", chunks};
 }
 export function saveSequence(storage, state) { storage?.setItem(SEQUENCE_STORAGE_KEY, JSON.stringify(state)); }
 function normalizeStoredSequence(value, fallback) {
@@ -335,20 +434,26 @@ function normalizeStoredSequence(value, fallback) {
     const source = c && typeof c === "object" && !Array.isArray(c) ? c : {};
     const id = typeof source.id === "string" && source.id && !ids.has(source.id) ? source.id : newChunk(undefined, range).id;
     ids.add(id);
+    const undo = Array.isArray(source.undo) ? source.undo.filter(x => typeof x === "string") : [];
+    const redo = Array.isArray(source.redo) ? source.redo.filter(x => typeof x === "string") : [];
+    const sources = (raw, length) => Array.from({ length }, (_, index) => raw?.[index] === "ai" ? "ai" : "manual");
     const chunk = { ...newChunk(undefined, range), ...source, id, duration: duration(source.duration, range),
       instruction: typeof source.instruction === "string" ? source.instruction : "", prompt: typeof source.prompt === "string" ? source.prompt : "",
-      additions: strings(source.additions), exclusions: strings(source.exclusions),
-      undo: Array.isArray(source.undo) ? source.undo.filter(x => typeof x === "string") : [],
-      redo: Array.isArray(source.redo) ? source.redo.filter(x => typeof x === "string") : [],
-      directives: sanitizeChunkDirectives(source.directives, earlier),
       instructionSource: source.instructionSource === "outline" ? "outline" : "manual",
+      instructionLocked: source.instructionLocked === true,
+      promptSource: source.promptSource === "ai" ? "ai" : "manual",
+      promptLocked: source.promptLocked === true,
+      additions: strings(source.additions), exclusions: strings(source.exclusions),
+      undo, undoSource: sources(source.undoSource, undo.length),
+      redo, redoSource: sources(source.redoSource, redo.length),
+      directives: sanitizeChunkDirectives(source.directives, earlier),
       locked: source.locked === true };
     if (typeof source.attention === "string" && source.attention) chunk.attention = source.attention.slice(0, 8000);
     else delete chunk.attention;
     earlier.push(id);
     return chunk;
   });
-  return { ...fallback, ...value, version: 1, outputFormat, brief: typeof value.brief === "string" ? value.brief : "",
+  const clean = { ...fallback, ...value, version: 1, outputFormat, brief: typeof value.brief === "string" ? value.brief : "",
     instructions: normalizeSequenceInstructions(value.instructions, outputFormat),
     outlineInstructions: normalizeOutlineInstructions(value.outlineInstructions),
     automation: normalizeAutomation(value.automation),
@@ -360,6 +465,10 @@ function normalizeStoredSequence(value, fallback) {
       template: typeof value.copyFormat?.template === "string" ? value.copyFormat.template.slice(0,8000) : "{prompt}",
       separator: typeof value.copyFormat?.separator === "string" ? value.copyFormat.separator.slice(0,2000) : "\n\n" },
     chunks };
+  clean.maxChunks = Math.min(MAX_SEQUENCE_CHUNKS, Math.max(normalizeMaxChunks(value.maxChunks), chunks.length));
+  clean.planPreview = normalizePlanPreview(value.planPreview, chunks.map(chunk => chunk.id));
+  clearConflictingFrameAnchors(clean);
+  return clean;
 }
 export function normalizeSequence(value) {
   return normalizeStoredSequence(value, newSequence());
