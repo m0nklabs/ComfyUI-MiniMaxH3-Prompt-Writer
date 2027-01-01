@@ -119,6 +119,28 @@ test("reviewFromOutline resolves KEEP display and keeps operator edits ephemeral
   assert.equal(aiOff.requiredSeconds, null);
 });
 
+test("reviewFromOutline prefers the active duration range over the outline snapshot", () => {
+  const state = fixture();
+  state.durationRange = { min: 1, max: 10 };
+  state.defaultDuration = 3;
+  state.automation = { ...DEFAULT_AUTOMATION, structure: "keep", durations: true, directions: true };
+  const review = reviewFromOutline(state, {
+    automation: state.automation,
+    duration_range: { min: 1, max: 5 },
+    scenes: [{ keep_id: "a" }, { duration: 7, instruction: "New action" }, { keep_id: "c" }],
+    total_seconds: 17,
+    required_seconds: null,
+  });
+  assert.deepEqual(review.durationRange, { min: 1, max: 10 });
+  assert.equal(review.scenes[1].duration, 7);
+  applyOutlineReview(state, review);
+  assert.equal(state.chunks.length, 3);
+  assert.equal(state.chunks[0].prompt, "An accepted complete prompt");
+  assert.equal(state.chunks[1].duration, 7);
+  assert.equal(state.chunks[1].instruction, "New action");
+  assert.equal(state.chunks[2].locked, true);
+});
+
 test("reviewWarning lists dropped chunks and cleared start anchors", () => {
   const state = fixture();
   state.chunks[2].directives = [{ type: "start_anchor", target: "b" }, { type: "camera" }];

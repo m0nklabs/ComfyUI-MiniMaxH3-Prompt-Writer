@@ -28,7 +28,7 @@ export function planBlockReason(state) {
 // Ephemeral review model: the operator may edit new scenes before an explicit Apply.
 export function reviewFromOutline(state, outline) {
   const automation = normalizeAutomation(outline?.automation ?? state?.automation);
-  const durationRange = normalizeDurationRange(outline?.duration_range ?? state?.durationRange);
+  const durationRange = normalizeDurationRange(state?.durationRange ?? outline?.duration_range);
   const chunks = new Map((Array.isArray(state?.chunks) ? state.chunks : []).map(chunk => [chunk.id, chunk]));
   const scenes = (Array.isArray(outline?.scenes) ? outline.scenes : []).map(scene => {
     if (scene && typeof scene.keep_id === "string") {

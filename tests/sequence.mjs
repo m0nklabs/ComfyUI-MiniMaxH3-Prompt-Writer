@@ -1296,6 +1296,52 @@ test("storyboard review shows KEEP badges, clamps new durations, warns and Apply
   await window.happyDOM.close();
 });
 
+test("storyboard review follows the active duration range changed after planning",async()=>{
+  const done=deferred();let payload,emit;
+  const {window,root,workspace,click,input,errors,flush}=await sequenceFixture({
+    run:(p,cb)=>{if(p.action==="outline"){payload=p;emit=cb;return done.promise;}return Promise.resolve();},cancel:async()=>{},
+  });
+  const state=workspace.state;
+  addChunk(state);
+  const [a,b]=state.chunks;
+  a.prompt="Accepted prompt";a.instruction="Accepted direction";
+  a.duration=5;b.duration=5;
+  state.durationRange={min:1,max:5};state.defaultDuration=4;
+  state.automation={structure:"keep",count:4,min:2,max:8,durations:true,directions:true};
+  workspace.refresh();
+  click('[data-seq-action="storyboard"]');
+  click('[data-seq-action="outline-plan"]');
+  await flush();
+  assert.deepEqual(payload.sequence.durationRange,{min:1,max:5});
+  const outline={automation:state.automation,duration_range:{min:1,max:5},
+    scenes:[{keep_id:a.id},{duration:5,instruction:"New scene"}],total_seconds:10,required_seconds:null};
+  emit({type:"outline",operation_id:payload.operation_id,outline});
+  done.resolve();
+  await flush();
+  const review=root.querySelector("[data-outline-review]");
+  const durationInput=review.querySelector("[data-outline-duration]");
+  assert.equal(durationInput.min,"1");assert.equal(durationInput.max,"5");assert.equal(durationInput.value,"5");
+  input("[data-seq-range-max]","10");
+  assert.deepEqual(state.durationRange,{min:1,max:10});
+  assert.equal(durationInput.min,"1");assert.equal(durationInput.max,"10");
+  input(durationInput,"7");
+  assert.equal(durationInput.value,"7");
+  input("[data-seq-range-min]","6");
+  assert.deepEqual(state.durationRange,{min:6,max:10});
+  assert.equal(durationInput.min,"6");assert.equal(durationInput.max,"10");assert.equal(durationInput.value,"7");
+  assert.equal(a.duration,6);
+  click('[data-seq-action="outline-apply"]');
+  assert.equal(review.hidden,true);
+  assert.equal(state.chunks.length,2);
+  assert.equal(state.chunks[0],a);assert.equal(a.prompt,"Accepted prompt");assert.equal(a.duration,6);
+  assert.equal(state.chunks[1].duration,7);
+  assert.equal(state.chunks[1].instruction,"New scene");
+  assert.equal(state.chunks[1].instructionSource,"outline");
+  assert.equal(state.chunks[1].prompt,"");
+  assert.deepEqual(errors,[]);
+  await window.happyDOM.close();
+});
+
 test("storyboard Apply follows a Keep-slot duration changed after planning",async()=>{
   const done=deferred();let payload,emit;
   const {window,root,workspace,click,errors,flush}=await sequenceFixture({

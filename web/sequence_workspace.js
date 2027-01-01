@@ -143,7 +143,8 @@ export function createSequenceWorkspace(host) {
     list.replaceChildren();
     reviewRows = [];
     if (!outlineReview) return;
-    const range = normalizeDurationRange(outlineReview.durationRange ?? state.durationRange);
+    const range = normalizeDurationRange(state.durationRange);
+    outlineReview.durationRange = range;
     (Array.isArray(outlineReview.scenes) ? outlineReview.scenes : []).forEach((scene, index) => {
       const row = document.createElement("div");
       row.className = `h3ps-outline-scene ${scene.keep ? "is-keep" : "is-new"}`;
@@ -165,7 +166,13 @@ export function createSequenceWorkspace(host) {
     box.hidden = !hasReview;
     const warningBox = box.querySelector("[data-outline-warning]");
     if (hasReview) {
-      const range = normalizeDurationRange(outlineReview.durationRange ?? state.durationRange);
+      const range = normalizeDurationRange(state.durationRange);
+      outlineReview.durationRange = range;
+      outlineReview.scenes.forEach(scene => {
+        if (!scene?.keep && Number.isInteger(scene?.duration)) {
+          scene.duration = Math.max(range.min, Math.min(range.max, scene.duration));
+        }
+      });
       const chunksById = new Map(state.chunks.map((chunk, index) => [chunk.id, { chunk, index }]));
       reviewRows.forEach(({ scene, row }, index) => {
         const label = row.querySelector("[data-outline-label]");
@@ -211,12 +218,14 @@ export function createSequenceWorkspace(host) {
   function updateReviewDuration(el) {
     const entry = reviewEntry(el);
     if (!entry || entry.scene.keep || !outlineReview) return;
-    const range = normalizeDurationRange(outlineReview.durationRange ?? state.durationRange);
+    const range = normalizeDurationRange(state.durationRange);
     const raw = Number(el.value);
-    const next = el.value !== "" && Number.isFinite(raw) ? Math.max(range.min, Math.min(range.max, Math.round(raw))) : entry.scene.duration;
-    entry.scene.duration = next;
+    const next = el.value !== "" && Number.isFinite(raw) ? Math.round(raw) : entry.scene.duration;
+    entry.scene.duration = Number.isFinite(next)
+      ? Math.max(range.min, Math.min(range.max, next))
+      : range.min;
     entry.scene.durationEdited = true;
-    el.value = String(next);
+    el.value = String(entry.scene.duration);
     render();
   }
   function updateReviewInstruction(el) {
