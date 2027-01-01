@@ -1,6 +1,8 @@
 import { createSessionId } from "./compat.js";
 import { replacePrompt, sequenceInputs, missingReference } from "./sequence_state.js";
 
+const OUTLINE_PHASES = { preparing: "Preparing…", planning: "Planning storyboard…", checking: "Checking…" };
+
 // Only complete, owned responses replace the working text. Progress is ephemeral.
 export function createSequenceController({ state, snapshot, prepare, run, cancel, changed = () => {}, busyChanged = () => {}, progressChanged = () => {}, error = () => {}, settled = () => {} }) {
   let active = null, session = 0;
@@ -84,6 +86,50 @@ export function createSequenceController({ state, snapshot, prepare, run, cancel
           busyChanged(false);
         }
       }
+    },
+    // Outline planning shares the generation lease and cancel path but never edits prompts.
+    async planOutline() {
+      if (active) return null;
+      const op = { id: createSessionId(), session, cancelled: false, sent: false };
+      let outline = null, resolved = false, expected;
+      try {
+        const payload = structuredClone({ ...snapshot(), sequence: sequenceInputs(state), action: "outline", operation_id: op.id });
+        expected = JSON.stringify(sequenceInputs(state));
+        active = op;
+        progress.clear(); phase = "Preparing…";
+        busyChanged(true);
+        if (!await prepare() || !current(op)) return null;
+        if (JSON.stringify(sequenceInputs(state)) !== expected) throw new Error("Sequence changed during preparation. Your edits were kept.");
+        op.sent = true;
+        await run(payload, event => {
+          if (active === op && event.operation_id === op.id && event.type === "started" && op.cancelled) sendCancel(op);
+          if (!current(op) || event.operation_id !== op.id) return;
+          if (event.type === "warning") error(Object.assign(new Error(event.message), { severity: "warning" }));
+          if (event.type === "phase") {
+            phase = OUTLINE_PHASES[event.phase] || "";
+            progressChanged();
+          }
+          if (event.type === "outline") {
+            if (!event.outline || typeof event.outline !== "object" || Array.isArray(event.outline)) throw new Error("The storyboard outline is missing. Nothing was applied.");
+            outline = event.outline;
+          }
+        });
+        if (current(op)) {
+          if (!outline) throw new Error("The storyboard connection ended before the outline arrived. Nothing was applied.");
+          resolved = true;
+        }
+      } catch (failure) {
+        if (!active || current(op)) {
+          error(failure);
+          if (active === op && op.sent) await sendCancel(op);
+        }
+      } finally {
+        if (active === op) {
+          active = null; phase = "";
+          busyChanged(false);
+        }
+      }
+      return resolved ? outline : null;
     },
     cancel() {
       if (!active) return;
