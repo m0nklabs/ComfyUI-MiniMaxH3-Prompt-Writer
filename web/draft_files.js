@@ -1,4 +1,4 @@
-import { newSequence, newChunk, DEFAULT_DURATION_RANGE, MIN_CHUNK_DURATION, MAX_CHUNK_DURATION, normalizeSequenceInstructions, validateChunkDirectives, normalizeAutomation, OUTLINE_MIN_SCENES, OUTLINE_MAX_SCENES, DEFAULT_AUTOMATION, DEFAULT_OUTLINE_INSTRUCTIONS } from "./sequence_state.js";
+import { newSequence, newChunk, DEFAULT_DURATION_RANGE, MIN_CHUNK_DURATION, MAX_CHUNK_DURATION, DEFAULT_MAX_CHUNKS, MAX_SEQUENCE_CHUNKS, normalizeSequenceInstructions, validateChunkDirectives, normalizeAutomation, OUTLINE_MIN_SCENES, OUTLINE_MAX_SCENES, DEFAULT_AUTOMATION, DEFAULT_OUTLINE_INSTRUCTIONS } from "./sequence_state.js";
 
 const MODES = ["T2VA", "I2VA", "FL2VA", "L2VA", "Reference", "H3Image"];
 const RATIOS = ["1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9", "21:9"];
@@ -65,6 +65,52 @@ function draftInstructionSource(value) {
   if (value !== "manual" && value !== "outline") throw Error('Invalid draft chunk instruction source: expected "manual" or "outline".');
   return value;
 }
+function draftMaxChunks(value, chunkCount) {
+  if (value === undefined) return Math.max(DEFAULT_MAX_CHUNKS, chunkCount);
+  if (!Number.isInteger(value) || value < 1 || value > MAX_SEQUENCE_CHUNKS)
+    throw Error(`Invalid Sequence maximum scenes: expected a whole number from 1 to ${MAX_SEQUENCE_CHUNKS}.`);
+  if (value < chunkCount)
+    throw Error(`Invalid Sequence maximum scenes: ${value} is smaller than the ${chunkCount} chunks in this draft.`);
+  return value;
+}
+function draftInstructionLocked(value, instruction) {
+  if (value === undefined) return false;
+  if (typeof value !== "boolean") throw Error("Invalid draft chunk instruction lock: expected true or false.");
+  if (value && !instruction.trim()) throw Error("A locked chunk instruction cannot be blank.");
+  return value;
+}
+function draftPromptSource(value) {
+  if (value === undefined) return "manual";
+  if (value !== "manual" && value !== "ai") throw Error('Invalid draft chunk prompt source: expected "manual" or "ai".');
+  return value;
+}
+function draftPromptLocked(value, prompt) {
+  if (value === undefined) return false;
+  if (typeof value !== "boolean") throw Error("Invalid draft chunk prompt lock: expected true or false.");
+  if (value && !prompt.trim()) throw Error("A locked chunk prompt cannot be blank.");
+  return value;
+}
+function draftPlanPreview(value, idMap) {
+  if (value === undefined || value === null) return null;
+  if (!Array.isArray(value) || !value.length) throw Error("Invalid Sequence plan preview: expected a non-empty list.");
+  const seen = new Set();
+  return value.map(item => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) throw Error("Invalid Sequence plan preview item.");
+    const keys = Object.keys(item);
+    if (keys.length !== 3 || !keys.includes("chunkId") || !keys.includes("progression") || !keys.includes("ending"))
+      throw Error("Invalid Sequence plan preview item: use exactly chunkId, progression and ending.");
+    const { chunkId, progression, ending } = item;
+    if (typeof chunkId !== "string" || !chunkId || !idMap.has(chunkId))
+      throw Error("Invalid Sequence plan preview chunk: expected a chunk id from this draft.");
+    if (seen.has(chunkId)) throw Error("Invalid Sequence plan preview: duplicate chunk id.");
+    seen.add(chunkId);
+    for (const [key, textValue] of [["progression", progression], ["ending", ending]]) {
+      if (typeof textValue !== "string" || !textValue.trim() || textValue.length > 4000)
+        throw Error(`Invalid Sequence plan preview ${key}: expected non-empty text of at most 4000 characters.`);
+    }
+    return { chunkId: idMap.get(chunkId), progression, ending };
+  });
+}
 
 // Portable text only. Never restore session IDs, paths, credentials or asset bindings.
 export function normalizeDraft(value) {
@@ -76,6 +122,7 @@ export function normalizeDraft(value) {
     if (!Array.isArray(d.chunks) || !d.chunks.length || d.chunks.length > 100) throw Error("A draft must contain 1-100 chunks.");
     if (!["official", "compact"].includes(d.outputFormat)) throw Error("Invalid Sequence output format.");
     const range = sequenceDurationRange(d.durationRange);
+    const maxChunks = draftMaxChunks(d.maxChunks, d.chunks.length);
     const sourceIds = new Set(), earlier = [], idMap = new Map();
     const chunks = d.chunks.map(c => {
       if (!c || typeof c !== "object" || Array.isArray(c)) throw Error("Invalid draft chunk.");
@@ -83,19 +130,24 @@ export function normalizeDraft(value) {
       if (sourceIds.has(c.id)) throw Error("Sequence chunks need unique identities.");
       sourceIds.add(c.id);
       const directives = draftDirectives(c.directives, earlier);
+      const instruction = text(c.instruction), prompt = text(c.prompt, 100000);
       const chunk = { ...newChunk(seconds(c.duration, range.min, range.max, "draft chunk duration"), range),
-        instruction: text(c.instruction), prompt: text(c.prompt, 100000),
+        instruction, prompt,
         locked: draftLocked(c.locked), instructionSource: draftInstructionSource(c.instructionSource),
+        instructionLocked: draftInstructionLocked(c.instructionLocked, instruction),
+        promptSource: draftPromptSource(c.promptSource),
+        promptLocked: draftPromptLocked(c.promptLocked, prompt),
         ...(c.attention ? {attention:text(c.attention)} : {}),
-        directives: directives.map(directive => directive.type === "start_anchor" ? { type:"start_anchor", target:idMap.get(directive.target) } : { type:directive.type }) };
+        directives: directives.filter(directive => directive.type !== "frame_anchor").map(directive => directive.type === "start_anchor" ? { type:"start_anchor", target:idMap.get(directive.target) } : { type:directive.type }) };
       idMap.set(c.id, chunk.id);
       earlier.push(c.id);
       return chunk;
     });
+    const planPreview = draftPlanPreview(d.planPreview, idMap);
     content = { ...newSequence(), brief: text(d.brief, Infinity), instructions: normalizeSequenceInstructions(text(d.instructions, 32000), d.outputFormat),
       outlineInstructions: outlineInstructionsText(d.outlineInstructions), automation: sequenceAutomation(d.automation),
       aspectRatio: d.aspectRatio, defaultDuration: seconds(d.defaultDuration, range.min, range.max, "draft default duration"),
-      durationRange: { ...range }, outputFormat: d.outputFormat, chunks,
+      durationRange: { ...range }, outputFormat: d.outputFormat, maxChunks, planPreview, chunks,
       copyFormat: { format: d.copyFormat?.format === "custom" ? "custom" : "prompts",
         template: text(d.copyFormat?.template ?? "{prompt}"), separator: text(d.copyFormat?.separator ?? "\n\n", 2000) } };
   } else if (value.kind === "single" && MODES.includes(d.mode)) {
