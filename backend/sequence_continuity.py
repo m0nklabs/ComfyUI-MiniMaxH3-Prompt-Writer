@@ -12,14 +12,28 @@ NOTE_REQUEST = ("After the complete final prompt, append one line starting <cont
                 "Short phrases only. No inventions.\n")
 
 
+def scoped_frame_anchor(chunk, role):
+    """Asset id of a chunk's scene-local first/last frame anchor, if any."""
+    for item in chunk.get("directives", []) or ():
+        if (isinstance(item, dict) and item.get("type") == "frame_anchor"
+                and item.get("role") == role):
+            asset = item.get("asset")
+            return asset if isinstance(asset, str) and asset else None
+    return None
+
+
 def conditioning(state, index):
     chunk = state["chunks"][index]
     refs = list(dict.fromkeys([r for r in state["references"] if r not in chunk["exclusions"]] + chunk["additions"]))
     items = [(r, "Reference") for r in refs]
-    if index == 0 and state.get("first"):
-        items.insert(0, (state["first"], "First frame"))
-    if index == len(state["chunks"]) - 1 and state.get("last"):
-        items.append((state["last"], "Last frame"))
+    # Global boundary frames take precedence over a scene-local anchor on the
+    # same boundary; scene anchors cover every other interval.
+    first = state["first"] if index == 0 and state.get("first") else scoped_frame_anchor(chunk, "first")
+    last = state["last"] if index == len(state["chunks"]) - 1 and state.get("last") else scoped_frame_anchor(chunk, "last")
+    if first:
+        items.insert(0, (first, "First frame"))
+    if last:
+        items.append((last, "Last frame"))
     roles = {role for _, role in items}
     mode = "Reference" if refs else "FL2VA" if {"First frame", "Last frame"} <= roles else "I2VA" if "First frame" in roles else "L2VA" if "Last frame" in roles else "T2VA"
     return mode, items
