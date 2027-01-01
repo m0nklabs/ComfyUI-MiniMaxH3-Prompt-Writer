@@ -15,6 +15,7 @@ from .models.contract import ModelError
 from .h3_pipeline import validate_media_capabilities
 from .sequence import validate_sequence, snapshot_media, assemble_chunk, timeline, plain_chunk_prompt, normalize_local_timestamps
 from .sequence_continuity import boundary, mark_sustained_runs, split_continuity
+from .sequence_outline import assemble_outline, parse_outline
 from .sequence_plan import assemble_plan, parse_plan
 from .sequence_repair import assemble_repair, attention_message, preserve_content
 
@@ -23,6 +24,9 @@ ACTIVE_OPERATIONS = {}
 
 async def run_sequence(body, services, emit):
     state = validate_sequence(body)
+    if body["action"] == "outline":
+        await _run_outline_sequence(body, state, services, emit)
+        return
     targets = [i for i,c in enumerate(state["chunks"]) if body["action"] == "all" or ((not c["prompt"].strip() or c.get("attention")) if body["action"] == "missing" else c["id"] == body["chunk_id"])]
     if not targets:
         return
@@ -169,28 +173,63 @@ async def run_sequence(body, services, emit):
         raise
     finally:
         primary_error = sys.exc_info()[1]
-        try:
-            if backend is not None and body.get("unload_after", True):
-                # Provider-specific argument signatures remain infrastructure, not chunk semantics.
-                family = model["family"]
-                if family == "gguf":
-                    await services._run_thread_worker(backend.unload)
-                elif family == "ollama":
-                    await services._run_thread_worker(backend.unload, model.get("remote_model"), model.get("endpoint"))
-                elif family == "external" and model.get("lifecycle_supported"):
-                    # Router cancellation already runs its ownership-aware cleanup.
-                    owned = any(t["model_id"] == model["id"] and t.get("writer_owned") for t in backend.router.snapshot()["targets"])
-                    if owned:
-                        await services._run_thread_worker(backend.unload, model["id"])
-        except Exception as cleanup_error:
-            logging.getLogger(__name__).warning("Sequence runtime cleanup failed: %s", cleanup_error)
-            if primary_error is None:
-                await emit({"type": "warning", "message": "Sequence completed, but runtime unload was not confirmed."})
-            elif isinstance(primary_error, ModelError):
-                primary_error.details = {"primary_detail": primary_error.details, "cleanup_warning": str(cleanup_error)}
-        finally:
-            ACTIVE_OPERATIONS.pop(body.get("operation_id"), None)
-            services._release_generation_request(request_id)
+        await _finish_sequence_runtime(body, services, model, backend, request_id, emit, primary_error)
+
+
+async def _run_outline_sequence(body, state, services, emit):
+    """Plan one ephemeral storyboard outline: no media snapshot, no sequence mutation."""
+    request_id = services._claim_generation_request()
+    if request_id is None:
+        raise ModelError("GENERATION_BUSY", "Another Writer operation is still running.")
+    backend = model = None
+    try:
+        ACTIVE_OPERATIONS[body.get("operation_id")] = (request_id, body["session_id"])
+        await emit({"type": "started"})
+        outline_request = assemble_outline(state, body)
+        await emit({"type": "phase", "phase": "planning"})
+        model, backend, plan = await services._prepare_generation_runtime(body, outline_request, request_id)
+        model = copy.deepcopy(model)
+        if services._request_cancelled(request_id):
+            raise ModelError("GENERATION_CANCELLED", "Sequence cancelled.")
+        result, cancellation = await services._run_thread_worker(
+            backend.generate, model, outline_request, body["session_id"], on_cancel=backend.cancel,
+            thinking=body.get("thinking", False), seed=body.get("seed"), unload_after=False,
+            context_profile=body.get("context_profile", "auto"), kv_cache=body.get("kv_cache", "auto"),
+            runtime_plan=plan, on_phase=lambda phase: services._set_request_phase(request_id, phase))
+        services._propagate_worker_cancellation(cancellation)
+        if services._request_cancelled(request_id):
+            raise ModelError("GENERATION_CANCELLED", "Sequence cancelled.")
+        await emit({"type": "phase", "phase": "checking"})
+        await emit(parse_outline(result.get("prompt") if isinstance(result, dict) else None, state))
+    finally:
+        primary_error = sys.exc_info()[1]
+        await _finish_sequence_runtime(body, services, model, backend, request_id, emit, primary_error)
+
+
+async def _finish_sequence_runtime(body, services, model, backend, request_id, emit, primary_error):
+    """Unload the operation's runtime and release the shared lease exactly once."""
+    try:
+        if backend is not None and body.get("unload_after", True):
+            # Provider-specific argument signatures remain infrastructure, not chunk semantics.
+            family = model["family"]
+            if family == "gguf":
+                await services._run_thread_worker(backend.unload)
+            elif family == "ollama":
+                await services._run_thread_worker(backend.unload, model.get("remote_model"), model.get("endpoint"))
+            elif family == "external" and model.get("lifecycle_supported"):
+                # Router cancellation already runs its ownership-aware cleanup.
+                owned = any(t["model_id"] == model["id"] and t.get("writer_owned") for t in backend.router.snapshot()["targets"])
+                if owned:
+                    await services._run_thread_worker(backend.unload, model["id"])
+    except Exception as cleanup_error:
+        logging.getLogger(__name__).warning("Sequence runtime cleanup failed: %s", cleanup_error)
+        if primary_error is None:
+            await emit({"type": "warning", "message": "Sequence completed, but runtime unload was not confirmed."})
+        elif isinstance(primary_error, ModelError):
+            primary_error.details = {"primary_detail": primary_error.details, "cleanup_warning": str(cleanup_error)}
+    finally:
+        ACTIVE_OPERATIONS.pop(body.get("operation_id"), None)
+        services._release_generation_request(request_id)
 
 
 def register_sequence_routes(routes, services):
