@@ -5,7 +5,7 @@ import re
 
 from .assembly import _guide_messages
 from .models.contract import ModelError
-from .sequence_output import LITERAL
+from .sequence_output import LITERAL, duration_sentence, strip_duration_statement
 from .sequence_format import COMPACT_CONTRACT, compact_content
 
 
@@ -56,10 +56,17 @@ def assemble_repair(item, prompt, failure):
                "mode": mode, "output_format": "compact" if compact else "official", "duration_seconds": item["input"]["duration_seconds"],
                "media_manifest": item["input"]["media_manifest"]}
     request["sequence_stage"] = "repair"
+    sentence = duration_sentence(item["input"]["duration_seconds"])
+    duration_rule = (f'Exception for the duration statement: when the validator reports a missing, misplaced, duplicate or wrong duration statement, '
+                     f'make the canonical sentence "{sentence}" appear exactly once immediately after [Shot 1] in the narrative; '
+                     "add, replace, move or remove only that duration sentence and keep every other narrative word unchanged.")
     if compact:
         request["messages"] = [{"role": "system", "content": COMPACT_CONTRACT}, {"role": "user", "content":
             "This is the only format correction attempt. Remove official section headings from the original prompt. "
             "Keep all scene descriptions, dialogue, timing, sound, camera intent and style verbatim. Do not plan, add content, or rewrite the scene. "
+            + duration_rule.replace("immediately after [Shot 1] in the narrative",
+                                    "at the start of the Compact description, or immediately after an opening [Shot 1]")
+            .replace("narrative word unchanged", "description word unchanged") + " "
             "Keep overall_soundscape and non_diegetic_music as the final two fields, with their content unchanged. Return the full Compact prompt.\n" + json.dumps(payload, ensure_ascii=False)}]
         return request
     request["messages"] = _guide_messages(mode, "") + [{"role": "user", "content":
@@ -67,14 +74,22 @@ def assemble_repair(item, prompt, failure):
         "Preserve scene facts, actions, progression, dialogue/monologue verbatim, timing intent, camera intent and style. "
         "Do not add events or visual facts, move actions between intervals, invent missing prose, or creatively improve the prompt. "
         "Keep the entire narrative, overall_soundscape and non_diegetic_music fields unchanged. "
+        + duration_rule + " "
         "Do not plan or generate another scene. Use existing descriptions for missing definitions; if a binding cannot be established "
         "without guessing, leave it unresolved. Return the full corrected H3 prompt only.\n"
         + media_contract(mode, item["input"]["media_manifest"]["assets"]) + "\n" + json.dumps(payload, ensure_ascii=False)}]
     return request
 
 
-def preserve_content(original, candidate, mode, output_format="official"):
-    """Contract repair may edit bindings and task metadata, never the actual scene."""
+def preserve_content(original, candidate, mode, output_format="official", duration=None):
+    """Contract repair may edit bindings, task metadata and the duration statement, never the scene.
+
+    ``duration`` is accepted for callers that know the expected value; standalone
+    duration statements are stripped from both sides so adding, replacing, moving or
+    removing only that sentence never counts as a narrative content change.
+    """
+    original = strip_duration_statement(original, mode, output_format)
+    candidate = strip_duration_statement(candidate, mode, output_format)
     fields = ["detailed_description" if mode == "Reference" else "integrated_multimodal_description",
               "overall_soundscape", "non_diegetic_music"]
     def content(text, index):
@@ -96,6 +111,13 @@ def attention_message(failure, item):
     seconds = min(5, duration)
     time_hint = (f"Use MM:SS.mmm within this {duration:g}s chunk. For example, {seconds:g} seconds is "
                  f"00:{seconds:02.0f}.000. 05:00.000 means five minutes. Edit the time if intended, or Regenerate / Refine.")
+    if "duration statement" in detail.lower():
+        compact = item["input"].get("output_format") == "compact"
+        place = ("at the start of the Compact description, or immediately after an opening [Shot 1]"
+                 if compact else "immediately after [Shot 1] in the narrative")
+        return ("The prompt does not meet the duration statement contract. This is a generated-output issue; "
+                "you do not need to change your inputs.\n\n" + detail.rstrip(".") + ".\n\nExpected exactly: "
+                + duration_sentence(duration) + " " + place + ". Edit the prompt, or Regenerate / Refine.")
     if "timestamp" in detail.lower() or "cut time" in detail.lower():
         return "The model returned an invalid local time.\n\n" + detail.rstrip(".") + ".\n\n" + time_hint
     if item["input"].get("output_format") == "compact":
@@ -104,7 +126,14 @@ def attention_message(failure, item):
     explanations = []
     problems = failure.details.get("problems", [detail]) if isinstance(failure.details, dict) else [detail]
     for problem in problems:
-        if "source-video task" in problem:
+        if "duration statement" in problem:
+            explanations.append(problem.rstrip(".") + ". Expected exactly " + duration_sentence(duration)
+                                + " immediately after [Shot 1] in the narrative, with every other word kept from the original.")
+        elif "single continuous shot" in problem or "shots) directive" in problem:
+            explanations.append(problem.rstrip(".") + ". This chunk is directed as a single continuous shot: "
+                                "keep one uninterrupted take with only [Shot 1] and no cut timestamps, or clear the "
+                                "single-shot directive / Regenerate / Refine.")
+        elif "source-video task" in problem:
             explanations.append("The model selected video editing or video continuation, but this chunk has no Video input. "
                                 "Use [keyframe completion + reference generation] when First/Last and references are supplied, or [reference generation] for references only.")
         elif "audio-reference task" in problem:

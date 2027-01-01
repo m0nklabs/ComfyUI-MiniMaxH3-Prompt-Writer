@@ -1,4 +1,4 @@
-import { clone, fromSnapshot, matchingEntries, snapshot } from "./writer_book.js";
+import { clone, fromSnapshot, matchingEntries, sequenceEntry, snapshot } from "./writer_book.js";
 import { audioWave, frameLabel, glyph, previewAsset, workContents } from "./book_ui.js";
 import { promptHighlightMarkup } from "./prompt_highlights.js";
 
@@ -7,9 +7,18 @@ const calendar = new Intl.DateTimeFormat("de-DE",{day:"2-digit",month:"2-digit",
 const timeOfDay = new Intl.DateTimeFormat("de-DE",{hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
 const stamp = time => calendar.format(time)+" · "+timeOfDay.format(time);
 const modeName = frameLabel;
-const details = entry => [modeName(entry),entry.type === "brief" ? "Brief"
-  : entry.type === "refine" ? "Refine" : entry.type === "generate" ? "Generate" : "Work",
-  entry.media.length ? entry.media.length+(entry.media.length === 1 ? " file" : " files") : null].filter(Boolean).join(" · ");
+const sequenceOf = entry => sequenceEntry(entry) && entry.sequence && typeof entry.sequence === "object" ? entry.sequence : null;
+const chunksOf = entry => Array.isArray(sequenceOf(entry)?.chunks) ? sequenceOf(entry).chunks : [];
+const sequencePrompts = entry => chunksOf(entry)
+  .map(chunk => typeof chunk?.prompt === "string" ? chunk.prompt.trim() : "").filter(Boolean).join("\n\n");
+const typeLabel = entry => entry.type === "brief" ? "Brief"
+  : entry.type === "refine" ? "Refine" : entry.type === "generate" ? "Generate" : "Work";
+const details = entry => {
+  const chunks = sequenceOf(entry) ? chunksOf(entry).length : 0;
+  return [modeName(entry),
+    sequenceOf(entry) ? (chunks ? chunks+(chunks === 1 ? " chunk" : " chunks") : null) : typeLabel(entry),
+    entry.media.length ? entry.media.length+(entry.media.length === 1 ? " file" : " files") : null].filter(Boolean).join(" · ");
+};
 const size = n => !n ? "0 B" : n < 1048576 ? Math.ceil(n/1024)+" KB"
   : n < 1073741824 ? (n/1048576).toFixed(1)+" MB" : (n/1073741824).toFixed(2)+" GB";
 
@@ -17,6 +26,8 @@ export function createBookHistory(ctx) {
   const { host, storage, current, ready, capture, thumbnails, changed } = ctx;
   const { studio, toast, uid, icon, escape:esc, brief, copy } = host;
   const root = studio.root, q = sel => root.querySelector(sel);
+  const canBrowse = () => ctx.historyVisible ? ctx.historyVisible() : ctx.visible();
+  const sequenceActive = () => Boolean(studio.sequence?.active);
   const panel = q(".h3ps-output-panel"), output = q("[data-output]");
   const view = document.createElement("section");
   view.className = "h3ps-history";
@@ -57,6 +68,7 @@ export function createBookHistory(ctx) {
   // Keep the original label, toolbar, Undo and editor exactly where the host
   // put them. On narrow screens follow its separate mobile label instead.
   const toolbar = q(".h3ps-output-toolbar"), mobile = q(".h3ps-output-mobile-toolbar");
+  const copyButton = q("[data-copy]");
   const heading = document.createElement("span"), tabs = q(".h3ps-tabline");
   heading.className = "h3ps-history-heading";
   const toggle = document.createElement("button"), save = document.createElement("button");
@@ -68,18 +80,33 @@ export function createBookHistory(ctx) {
   save.title = "Save work";
   save.setAttribute("aria-label",save.title);
   save.innerHTML = glyph("save",17);
-  q("[data-copy]").before(save);
+  if (copyButton) copyButton.before(save);
+  else toolbar.append(save);
   const compact = window.matchMedia("(max-width:920px)");
   const narrow = () => compact.matches;
   function mount(shown) {
+    // Resolve the Sequence header on every mount: the Sequence workspace may
+    // not exist yet when History is created, or may replace its own markup.
+    const sequenceHeader = shown && sequenceActive() ? q(".h3ps-sequence-output>header") : null;
+    if (sequenceHeader) {
+      mobile.setAttribute("aria-hidden","true");
+      if (heading.parentElement !== toolbar || tabs.parentElement !== toolbar) {
+        toolbar.firstElementChild.after(heading,tabs);
+      }
+      if (save.parentElement !== sequenceHeader) sequenceHeader.append(save);
+      if (toggle.parentElement !== sequenceHeader) sequenceHeader.append(toggle);
+      return;
+    }
     const target = shown && narrow() ? mobile : toolbar;
     if (target === mobile) mobile.removeAttribute("aria-hidden");
     else mobile.setAttribute("aria-hidden","true");
-    if (toggle.parentElement === target) return;
-    target.firstElementChild.after(heading,tabs);
-    target.append(toggle);
+    if (heading.parentElement !== target || tabs.parentElement !== target) target.firstElementChild.after(heading,tabs);
+    if (toggle.parentElement !== target) target.append(toggle);
+    if (copyButton) {
+      if (save.parentElement !== copyButton.parentElement) copyButton.before(save);
+    } else if (save.parentElement !== toolbar) toolbar.append(save);
   }
-  compact.addEventListener("change",()=>mount(ctx.visible()));
+  compact.addEventListener("change",()=>mount(canBrowse()));
   mount(false);
   const header = () => {
     toggle.setAttribute("aria-expanded",String(!view.hidden));
@@ -95,7 +122,7 @@ export function createBookHistory(ctx) {
   header();
   const searches = new Map();
   function open(which,from,showList = true) {
-    if (!ctx.visible()) return;
+    if (!canBrowse()) return;
     if (view.hidden) y = output.scrollTop;
     opener = from;
     section = which === "saved" ? "saved" : "recent";
@@ -238,9 +265,15 @@ export function createBookHistory(ctx) {
     if (form) return drawForm();
     if (selected) {
       const e = selected;
-      const meta = [details(e), e.space === "video" && e.duration ? e.duration+"s · "+e.ratio : null, e.model,stamp(e.time)].filter(Boolean);
+      const seq = sequenceOf(e), chunks = chunksOf(e);
+      const total = chunks.reduce((sum, chunk) => sum + (Number(chunk?.duration) || 0), 0);
+      const meta = [details(e), seq
+        ? [total > 0 ? total+"s" : null, seq.aspectRatio].filter(Boolean).join(" · ") || null
+        : e.space === "video" && e.duration ? e.duration+"s · "+e.ratio : null, e.model,stamp(e.time)].filter(Boolean);
+      const promptsText = sequencePrompts(e);
       view.innerHTML = `<div class="h3ps-history-bar">
         ${button("back",glyph("back")+" "+(section === "saved" ? "Saved" : "Recent"))}<i></i>
+        ${seq ? button("editor",glyph("back")+" Editor") : ""}
         ${button("remove",glyph("trash"),'aria-label="Delete entry" title="Delete entry"')}</div>
         <div data-history-extra></div>
         <article class="h3ps-history-detail">
@@ -248,22 +281,30 @@ export function createBookHistory(ctx) {
           ${e.media.length ? `<div class="h3ps-history-media">${e.media.map(a =>
             `<figure title="${esc(a.filename)}">${thumb(a)}
             <figcaption>${esc(a.reference || a.filename)}</figcaption></figure>`).join("")}</div>` : ""}
-          ${e.brief ? `<h4>Creative brief</h4><p>${esc(e.brief)}</p>` : ""}
-          ${e.instruction ? `<h4>Refinement</h4><p>${esc(e.instruction)}</p>` : ""}
-          ${e.prompt ? `<h4>Generated prompt</h4><p class="h3ps-history-prompt">${promptHighlightMarkup(e.prompt)}</p>` : ""}
+          ${e.brief ? `<h4>${seq ? "Sequence brief" : "Creative brief"}</h4><p>${esc(e.brief)}</p>` : ""}
+          ${!seq && e.instruction ? `<h4>Refinement</h4><p>${esc(e.instruction)}</p>` : ""}
+          ${seq && chunks.length ? `<h4>Sequence chunks</h4><div class="h3ps-history-chunks">${chunks.map((chunk, index) => `
+            <section class="h3ps-history-chunk">
+              <small>Chunk ${index+1} · ${Number(chunk?.duration) || 0}s${chunk?.attention ? " · Needs attention" : ""}</small>
+              ${typeof chunk?.instruction === "string" && chunk.instruction.trim() ? `<p class="h3ps-history-direction"><b>Direction</b> ${esc(chunk.instruction)}</p>` : ""}
+              ${typeof chunk?.prompt === "string" && chunk.prompt.trim() ? `<p class="h3ps-history-prompt">${promptHighlightMarkup(chunk.prompt)}</p>` : `<p class="h3ps-history-empty-prompt">No prompt yet.</p>`}
+            </section>`).join("")}</div>` : ""}
+          ${!seq && e.prompt ? `<h4>Generated prompt</h4><p class="h3ps-history-prompt">${promptHighlightMarkup(e.prompt)}</p>` : ""}
         </article>
         <div class="h3ps-history-footer">
-          ${e.brief ? button("use",glyph("edit")+" Use brief") : ""}<i></i>
-          ${e.prompt ? button("copy",copyLabel("Copy prompt")) :
-            e.brief ? button("copyBrief",copyLabel("Copy brief")) : ""}
-          ${button("open",glyph("open")+" Open in new tab")}
+          ${seq
+            ? `${e.brief ? button("copyBrief",copyLabel("Copy brief")) : ""}${promptsText ? button("copySequence",copyLabel("Copy prompts")) : ""}<i></i>${button("open",glyph("open")+" Open in new tab")}`
+            : `${e.brief ? button("use",glyph("edit")+" Use brief") : ""}<i></i>
+              ${e.prompt ? button("copy",copyLabel("Copy prompt")) : e.brief ? button("copyBrief",copyLabel("Copy brief")) : ""}
+              ${button("open",glyph("open")+" Open in new tab")}`}
         </div>`;
       thumbnails();
     } else {
+      const inSequence = sequenceActive();
       view.innerHTML = `<div class="h3ps-history-bar">
         <div class="h3ps-history-sections">${["recent","saved"].map(s=>button(s,
           s === "recent" ? clock+" Recent" : bookmark+" Saved",`aria-pressed="${s === section}"`)).join("")}</div><i></i>
-        <div class="h3ps-history-tools">${menu()}</div></div>
+        <div class="h3ps-history-tools">${inSequence ? button("editor",glyph("back")+" Editor") : ""}${menu()}</div></div>
         <div data-history-extra></div>
         <label class="h3ps-history-query">${search}<input type="search" data-history-search
           aria-label="Search ${section}" placeholder="Search ${section === "saved" ? "saved work and briefs" : "recent prompts"}"></label>
@@ -287,16 +328,17 @@ export function createBookHistory(ctx) {
 
   function drawForm() {
     const { entry, checked } = form;
+    const sequence = sequenceEntry(entry);
     const hasBrief = !!entry.brief.trim();
     view.innerHTML = `<div class="h3ps-save-wrap">
       <form class="h3ps-history-name">
         <h3>${bookmark} Save a copy</h3>
         <label>Name<input maxlength="80" aria-label="Name" required autocomplete="off"></label>
         <div>
-          <label class="h3ps-save-brief">
+          ${sequence ? "" : `<label class="h3ps-save-brief">
             <input type="checkbox" name="brief-only"
               ${hasBrief ? "" : "disabled"} ${checked ? "checked" : ""}>
-            Brief only</label>
+            Brief only</label>`}
           <small class="h3ps-save-contents" aria-live="polite"></small>
         </div>
         <div class="h3ps-save-foot"><small>Find it in History → Saved.</small>
@@ -307,13 +349,19 @@ export function createBookHistory(ctx) {
     const contents = element.querySelector(".h3ps-save-contents");
     let suggestion;
     const refresh = () => {
+      if (sequence) {
+        if (!input.value.trim() || input.value === suggestion) input.value = entry.name;
+        suggestion = entry.name;
+        contents.textContent = "Full sequence · " + workContents(entry);
+        return;
+      }
       const proposed = check.checked ? entry.brief.trim().split("\n")[0].slice(0,55) : entry.name;
       if (!input.value.trim() || input.value === suggestion) input.value = proposed;
       suggestion = proposed;
       contents.textContent = check.checked ? "Brief text only. No media or prompt." :
         "Full work · " + workContents(entry);
     };
-    check.onchange = refresh;
+    if (check) check.onchange = refresh;
     refresh();
     input.focus({preventScroll:true}); input.select();
     element.onsubmit = async ev => {
@@ -324,16 +372,18 @@ export function createBookHistory(ctx) {
       if (!updated) return;
       if (updated.brief !== entry.brief || updated.prompt !== entry.prompt || updated.mode !== entry.mode ||
         updated.imageTask !== entry.imageTask || updated.duration !== entry.duration || updated.ratio !== entry.ratio ||
-        JSON.stringify(updated.media) !== JSON.stringify(entry.media)) {
+        sequenceEntry(updated) !== sequenceEntry(entry) ||
+        JSON.stringify(updated.media) !== JSON.stringify(entry.media) ||
+        JSON.stringify(updated.sequence) !== JSON.stringify(entry.sequence)) {
         const name = input.value;
-        form = { entry:updated, checked:check.checked && !!updated.brief.trim() };
+        form = { entry:updated, checked:!sequenceEntry(updated) && !!check?.checked && !!updated.brief.trim() };
         drawForm();
         local("[aria-label=Name]").value = name;
         toast("Work changed","Check the updated selection, then save.");
         return;
       }
-      if (check.checked && !hasBrief) return;
-      const item = check.checked ? { id:entry.id, space:entry.space, mode:entry.mode,
+      if (!sequence && check.checked && !hasBrief) return;
+      const item = !sequence && check.checked ? { id:entry.id, space:entry.space, mode:entry.mode,
         imageTask:entry.imageTask, type:"brief", brief:entry.brief, media:[], prompt:"" } : entry;
       item.time = Date.now();
       item.name = input.value.trim();
@@ -384,6 +434,8 @@ export function createBookHistory(ctx) {
     },
     copy:b => copy(selected.prompt,"prompt",b),
     copyBrief:b => copy(selected.brief,"brief",b),
+    copySequence:b => copy(sequencePrompts(selected),"prompt",b),
+    editor:() => close(),
     open:() => ctx.openWork(fromSnapshot(ctx.book,selected,uid)),
     use() {
       if (!ready()) return;
@@ -467,7 +519,7 @@ export function createBookHistory(ctx) {
     setTimeout(() => { delete b.dataset.armed; b.textContent = "Clean unused"; },5000);
   };
   function canReveal(entry) {
-    return ctx.visible() && ctx.book.space === entry.space && !form && !confirm
+    return canBrowse() && ctx.book.space === entry.space && !form && !confirm
       && !root.classList.contains("is-settings-open") && ctx.book.recent.some(item => item.id === entry.id);
   }
   return {
@@ -488,7 +540,7 @@ export function createBookHistory(ctx) {
       return true;
     },
     sync() {
-      const shown = ctx.visible();
+      const shown = canBrowse();
       mount(shown);
       if (!shown) close(false);
       if (view.hidden) return;

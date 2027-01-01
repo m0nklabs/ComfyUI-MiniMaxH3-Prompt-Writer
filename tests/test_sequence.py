@@ -88,7 +88,7 @@ class SequenceAssemblyTests(unittest.TestCase):
         self.assertEqual(validate_sequence(body(state))["brief"], state["brief"])
 
     def test_only_whole_response_fence_is_removed_without_rewriting_prompt(self):
-        prompt="integrated_multimodal_description: [Shot 1] Literal {text}.\n\noverall_soundscape: Room.\n\nnon_diegetic_music: N/A"
+        prompt="integrated_multimodal_description: [Shot 1] Duration: 10 seconds. Literal {text}.\n\noverall_soundscape: Room.\n\nnon_diegetic_music: N/A"
         for wrapper in ["```text\n{}\n```", "```\n{}\n```"]:
             self.assertEqual(plain_chunk_prompt(wrapper.format(prompt),"T2VA",10),prompt)
         self.assertEqual(plain_chunk_prompt(prompt,"T2VA",10),prompt)
@@ -554,7 +554,7 @@ class SequenceBatchTests(unittest.IsolatedAsyncioTestCase):
             try:
                 if failure and len(calls) == 2:
                     raise failure
-                return {"prompt":f"integrated_multimodal_description: [Shot 1] prompt {len(calls)}\n\noverall_soundscape: N/A\n\nnon_diegetic_music: N/A"}
+                return {"prompt":f"integrated_multimodal_description: [Shot 1] Duration: 10 seconds. prompt {len(calls)}\n\noverall_soundscape: N/A\n\nnon_diegetic_music: N/A"}
             finally:
                 if kwargs["unload_after"]:unloads.append("provider")
         backend=SimpleNamespace(generate=generate,cancel=lambda:None,unload=lambda:unloads.append("batch"))

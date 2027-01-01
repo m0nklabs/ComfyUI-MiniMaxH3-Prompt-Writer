@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { Window } from "happy-dom";
 import { readFile } from "node:fs/promises";
 import vm from "node:vm";
-import { DEFAULT_SEQUENCE_INSTRUCTIONS, LEGACY_SEQUENCE_INSTRUCTIONS, newSequence, addChunk, deleteChunk, timeline, effectiveMedia, aggregate, saveSequence, loadSequence, duration, replacePrompt, revisePrompt, assignReference, removeReference, reconcileMedia, sequenceInputs } from "../web/sequence_state.js";
+import { DEFAULT_SEQUENCE_INSTRUCTIONS, COMPACT_SEQUENCE_INSTRUCTIONS, LEGACY_SEQUENCE_INSTRUCTIONS, LEGACY_DEFAULT_SEQUENCE_INSTRUCTIONS, LEGACY_COMPACT_SEQUENCE_INSTRUCTIONS, newSequence, addChunk, deleteChunk, timeline, effectiveMedia, aggregate, saveSequence, loadSequence, duration, replacePrompt, revisePrompt, assignReference, removeReference, reconcileMedia, sequenceInputs, normalizeDurationRange, applyDurationRange, normalizeSequence, directiveConflict, instructionConflicts, validateChunkDirectives, validateSequenceDirectives, addDirective, removeDirective, DIRECTIVE_TYPES } from "../web/sequence_state.js";
 import { createSequenceController } from "../web/sequence_controller.js";
 import { createSequenceWorkspace, displaySeparator, parseSeparator } from "../web/sequence_workspace.js";
 
@@ -416,10 +416,18 @@ test("chunk chips insert at their own saved caret; Direction and Brief use their
 });
 
 
-test("new production instructions migrate only an untouched prototype default",()=>{
-  const s=newSequence();s.instructions=LEGACY_SEQUENCE_INSTRUCTIONS;
-  const storage={getItem:()=>JSON.stringify(s)};
-  assert.equal(loadSequence(storage).instructions,DEFAULT_SEQUENCE_INSTRUCTIONS);
+test("untouched old default instructions migrate while custom instructions stay verbatim",()=>{
+  for(const [legacy,format,expected] of [
+    [LEGACY_SEQUENCE_INSTRUCTIONS,"official",DEFAULT_SEQUENCE_INSTRUCTIONS],
+    [LEGACY_DEFAULT_SEQUENCE_INSTRUCTIONS,"official",DEFAULT_SEQUENCE_INSTRUCTIONS],
+    [LEGACY_DEFAULT_SEQUENCE_INSTRUCTIONS,"compact",COMPACT_SEQUENCE_INSTRUCTIONS],
+    [LEGACY_COMPACT_SEQUENCE_INSTRUCTIONS,"compact",COMPACT_SEQUENCE_INSTRUCTIONS],
+  ]) {
+    const s=newSequence();s.instructions=legacy;s.outputFormat=format;
+    const storage={getItem:()=>JSON.stringify(s)};
+    assert.equal(loadSequence(storage).instructions,expected);
+  }
+  const s=newSequence();const storage={getItem:()=>JSON.stringify(s)};
   s.instructions="My exact creative instructions";assert.equal(loadSequence(storage).instructions,s.instructions);
   s.instructions="";assert.equal(loadSequence(storage).instructions,"");
 });
@@ -659,5 +667,343 @@ test("long Sequence brief has an informational count and survives storage",async
   input(editor,brief);
   assert.equal(root.querySelector('[data-seq-brief-count]').textContent,`${brief.length.toLocaleString()} characters`);
   assert.equal(loadSequence(window.localStorage).brief,brief);
+  await window.happyDOM.close();
+});
+
+test("default Sequence instructions require the canonical duration sentence",()=>{
+  for(const instructions of [DEFAULT_SEQUENCE_INSTRUCTIONS,COMPACT_SEQUENCE_INSTRUCTIONS]) {
+    assert.ok(instructions.includes("Duration: N seconds."));
+    assert.ok(instructions.includes("Duration: 1 second."));
+  }
+  assert.match(DEFAULT_SEQUENCE_INSTRUCTIONS,/narrative field immediately after \[Shot 1\]/);
+  assert.match(COMPACT_SEQUENCE_INSTRUCTIONS,/start of the description/);
+  assert.match(COMPACT_SEQUENCE_INSTRUCTIONS,/immediately after \[Shot 1\]/);
+  assert.ok(!LEGACY_DEFAULT_SEQUENCE_INSTRUCTIONS.includes("Duration: N seconds."));
+  assert.ok(!LEGACY_COMPACT_SEQUENCE_INSTRUCTIONS.includes("Duration: N seconds."));
+});
+
+test("duration range defaults clamp chunks and defaultDuration while duration() keeps its old signature",()=>{
+  const s=newSequence();
+  assert.deepEqual(s.durationRange,{min:1,max:15});
+  assert.deepEqual(s.chunks[0].directives,[]);
+  assert.equal(duration(99),15); assert.equal(duration(1),1); assert.equal(duration(10),10);
+  assert.equal(duration(12,{min:4,max:9}),9); assert.equal(duration(2,{min:4,max:9}),4); assert.equal(duration(6,{min:4,max:9}),6);
+  assert.deepEqual(normalizeDurationRange({min:3,max:9}),{min:3,max:9});
+  assert.deepEqual(normalizeDurationRange({min:9,max:3}),{min:1,max:15});
+  assert.deepEqual(normalizeDurationRange({min:0,max:20}),{min:1,max:15});
+  assert.deepEqual(normalizeDurationRange({min:3}),{min:3,max:15});
+  s.defaultDuration=14; addChunk(s); s.chunks[0].duration=2; s.chunks[1].duration=13;
+  applyDurationRange(s,{min:4,max:9});
+  assert.deepEqual(s.durationRange,{min:4,max:9});
+  assert.equal(s.defaultDuration,9); assert.deepEqual(s.chunks.map(c=>c.duration),[4,9]);
+  addChunk(s); assert.equal(s.chunks[2].duration,9);
+  s.defaultDuration=3; addChunk(s); assert.equal(s.chunks[3].duration,4);
+  applyDurationRange(s,s.durationRange);
+  assert.equal(s.defaultDuration,4);
+  const storage=new Map(),io={getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)};
+  saveSequence(io,s);
+  assert.deepEqual(loadSequence(io),s);
+  const legacy={...s,durationRange:undefined,defaultDuration:15,chunks:[
+    {...s.chunks[0],id:"legacy-a",duration:2,directives:undefined},
+    {...s.chunks[1],id:"legacy-b",duration:12,directives:[{type:"camera"}]},
+  ]};
+  const loaded=loadSequence({getItem:()=>JSON.stringify(legacy)});
+  assert.deepEqual(loaded.durationRange,{min:1,max:15});
+  assert.equal(loaded.defaultDuration,15);
+  assert.deepEqual(loaded.chunks.map(c=>c.duration),[2,12]);
+  assert.deepEqual(loaded.chunks.map(c=>c.directives),[[],[{type:"camera"}]]);
+  const ranged=loadSequence({getItem:()=>JSON.stringify({...s,durationRange:{min:5,max:10},defaultDuration:15,chunks:[
+    {...s.chunks[0],id:"r-a",duration:2},{...s.chunks[1],id:"r-b",duration:12},
+  ]})});
+  assert.deepEqual(ranged.durationRange,{min:5,max:10});
+  assert.equal(ranged.defaultDuration,10);
+  assert.deepEqual(ranged.chunks.map(c=>c.duration),[5,10]);
+  const clamped=loadSequence({getItem:()=>JSON.stringify({...s,durationRange:{min:3,max:8},defaultDuration:15,chunks:[
+    {...s.chunks[0],id:"c-a",duration:2},{...s.chunks[1],id:"c-b",duration:12},
+  ]})});
+  assert.deepEqual(clamped.durationRange,{min:3,max:8});
+  assert.equal(clamped.defaultDuration,8);
+  assert.deepEqual(clamped.chunks.map(c=>c.duration),[3,8]);
+});
+
+test("scene directives validate the catalog and reach sequenceInputs without history",()=>{
+  assert.deepEqual(DIRECTIVE_TYPES,["start_anchor","camera","shots","dialogue","music","text","end_hold"]);
+  assert.doesNotThrow(()=>validateChunkDirectives([{type:"camera"},{type:"shots"},{type:"dialogue"},{type:"music"},{type:"text"},{type:"end_hold"},{type:"start_anchor",target:"a"}],["a","b"]));
+  for(const bad of [
+    [{type:"frame_anchor"}], [{type:"camera",target:"a"}], [{type:"camera"},{type:"camera"}],
+    [{type:"start_anchor"}], [{type:"start_anchor",target:"c"}], [{type:"start_anchor",target:"a",extra:true}], "nope",
+  ]) assert.throws(()=>validateChunkDirectives(bad,["a","b"]));
+  assert.throws(()=>validateChunkDirectives([{type:"start_anchor",target:"a"}],[]),/earlier/);
+  assert.throws(()=>validateChunkDirectives([{type:"bogus"}],[]),/Unknown/);
+  assert.throws(()=>validateChunkDirectives([{type:"camera"},{type:"camera"}],[]),/Duplicate/);
+  assert.throws(()=>validateSequenceDirectives([{id:"a",directives:[{type:"start_anchor",target:"a"}]}]),/earlier/);
+  const s=newSequence(); addChunk(s); addChunk(s);
+  const [a,b,c]=s.chunks;
+  addDirective(c,{type:"camera"});
+  addDirective(c,{type:"camera"});
+  assert.deepEqual(c.directives,[{type:"camera"}]);
+  addDirective(c,{type:"start_anchor",target:b.id},[a.id,b.id]);
+  assert.deepEqual(c.directives,[{type:"start_anchor",target:b.id},{type:"camera"}]);
+  assert.throws(()=>addDirective(c,{type:"start_anchor",target:c.id},[a.id,b.id]),/earlier/);
+  removeDirective(c,"camera"); assert.deepEqual(c.directives,[{type:"start_anchor",target:b.id}]);
+  b.directives=[{type:"start_anchor",target:a.id},{type:"shots"}];
+  const inputs=sequenceInputs(s);
+  assert.deepEqual(inputs.durationRange,{min:1,max:15});
+  assert.deepEqual(inputs.chunks.map(chunk=>chunk.directives),[[],[{type:"start_anchor",target:a.id},{type:"shots"}],[{type:"start_anchor",target:b.id}]]);
+  assert.equal(inputs.chunks[2].prompt,c.prompt); assert.equal(inputs.chunks[2].instruction,c.instruction);
+  c.directives=[{type:"start_anchor",target:"missing"},{type:"text"}];
+  assert.deepEqual(sequenceInputs(s).chunks[2].directives,[{type:"text"}]);
+  assert.equal(JSON.stringify(inputs).includes("undo"),false);
+  // Unknown future state fields survive normalization; invalid directives are dropped.
+  const future=normalizeSequence({...s,durationRange:{min:2,max:10},futureField:{kept:true},chunks:[
+    {...a,directives:[{type:"camera"},{type:"camera"},{type:"unknown"},{type:"start_anchor",target:b.id}]},
+    {...b,futureChunk:"keep",directives:[{type:"start_anchor",target:a.id}]},
+  ]});
+  assert.deepEqual(future.futureField,{kept:true});
+  assert.equal(future.chunks[0].futureChunk,undefined);
+  assert.equal(future.chunks[1].futureChunk,"keep");
+  assert.deepEqual(future.chunks[0].directives,[{type:"camera"}]);
+  assert.deepEqual(future.chunks[1].directives,[{type:"start_anchor",target:a.id}]);
+});
+
+test("deleting a scene clears start anchors that point at it and reports them",()=>{
+  const s=newSequence(); addChunk(s); addChunk(s);
+  const [a,b,c]=s.chunks;
+  b.directives=[{type:"start_anchor",target:a.id},{type:"camera"}];
+  c.directives=[{type:"start_anchor",target:b.id},{type:"shots"}];
+  const result=deleteChunk(s,b.id);
+  assert.deepEqual(result,{deleted:b.id,clearedAnchors:[c.id]});
+  assert.deepEqual(c.directives,[{type:"shots"}]);
+  assert.deepEqual(a.directives,[]);
+  assert.deepEqual(s.chunks.map(chunk=>chunk.id),[a.id,c.id]);
+  assert.deepEqual(deleteChunk(s,a.id),{deleted:a.id,clearedAnchors:[]});
+  assert.equal(s.chunks.length,1);
+  assert.deepEqual(deleteChunk(s,s.chunks[0].id),{deleted:null,clearedAnchors:[]});
+});
+
+test("directive conflicts follow the shared phrase sets and ignore negated requests",()=>{
+  for(const sentence of [
+    "camera move","camera moves","camera movement","camera motion","camera pan","camera pans","camera panning","camera tilt","camera tilts","camera tilting","camera zoom","camera zooms","camera zooming","camera dolly","camera track","camera tracks","camera tracking","camera orbit","camera orbits","camera orbiting","camera crane","camera cranes","camera push","camera pushes","camera pushing","camera pull","camera pulls","camera pulling",
+    "Pan left slowly","pans","panning","zoom in","zooms","zooming","tilt up","tilts","tilting","dolly back","orbit","orbits","orbiting","handheld shot","whip pan","whip pans","push-in on her","pull-out slowly","tracking shot","crane shot",
+  ]) assert.ok(directiveConflict("camera",sentence),sentence);
+  for(const sentence of ["Static camera","no panning","not panning","do not zoom in","never use a camera move","without a dolly","avoid handheld","don't tilt","no slow zoom","no camera movement","The camera doesn't pan","The camera isn't tilting","The camera won't zoom","The camera can't dolly","The camera cannot pan"]) assert.equal(directiveConflict("camera",sentence),null,sentence);
+  assert.ok(directiveConflict("camera","no wait then quickly pan"));
+  for(const sentence of ["Hard cut to the door","jump cut","match cut","cut to the window","scene change","scene transition","dissolve","wipe","crossfade","cuts","cutting"]) assert.ok(directiveConflict("shots",sentence),sentence);
+  for(const sentence of ["no cuts","not a cut","never use a hard cut","no use a hard cut","do not cut","don't crossfade","without dissolve","avoid a jump cut","no cut","She doesn't cut away","It isn't a jump cut"]) assert.equal(directiveConflict("shots",sentence),null,sentence);
+  assert.ok(directiveConflict("start_anchor","Hard cut"));
+  assert.equal(directiveConflict("dialogue","Hard cut"),null);
+  assert.equal(directiveConflict("camera","Hard cut"),null);
+  assert.equal(directiveConflict("shots","pan left"),null);
+  assert.equal(directiveConflict("camera",""),null);
+  const conflicts=instructionConflicts("Pan left then hard cut",[{type:"camera"},{type:"shots"},{type:"music"}]);
+  assert.deepEqual(conflicts.map(c=>[c.directive,c.category]),[["camera","camera motion"],["shots","cut or transition"]]);
+});
+
+test("duration range controls clamp chunk durations, slider bounds and steppers",async()=>{
+  const {window,root,workspace,click,input}=await sequenceFixture(),s=workspace.state;
+  const minSelect=root.querySelector("[data-seq-range-min]"),maxSelect=root.querySelector("[data-seq-range-max]");
+  assert.equal(minSelect.getAttribute("aria-label"),"Minimum chunk duration");
+  assert.equal(maxSelect.getAttribute("aria-label"),"Maximum chunk duration");
+  assert.equal(minSelect.options.length,15); assert.equal(maxSelect.options.length,15);
+  assert.equal(minSelect.value,"1"); assert.equal(maxSelect.value,"15");
+  addChunk(s); addChunk(s);
+  s.chunks[0].duration=14; s.chunks[1].duration=2; s.chunks[2].duration=8;
+  input("[data-seq-default]","12"); workspace.refresh();
+  assert.equal(s.defaultDuration,12);
+  const change=(el,value)=>{el.value=String(value);el.dispatchEvent(new window.Event("input",{bubbles:true}));};
+  change(minSelect,4);
+  assert.deepEqual(s.durationRange,{min:4,max:15});
+  assert.deepEqual(s.chunks.map(c=>c.duration),[14,4,8]);
+  change(maxSelect,8);
+  assert.deepEqual(s.durationRange,{min:4,max:8});
+  assert.equal(s.defaultDuration,8);
+  assert.deepEqual(s.chunks.map(c=>c.duration),[8,4,8]);
+  const slider=root.querySelector("[data-seq-default]");
+  assert.equal(slider.min,"4"); assert.equal(slider.max,"8"); assert.equal(slider.value,"8");
+  assert.equal(root.querySelector("[data-seq-default-label]").textContent,"8s");
+  assert.deepEqual(loadSequence(window.localStorage).durationRange,{min:4,max:8});
+  assert.deepEqual(loadSequence(window.localStorage).chunks.map(c=>c.duration),[8,4,8]);
+  const chunkEl=root.querySelectorAll("[data-chunk]")[0];
+  assert.equal(chunkEl.querySelector('[data-seq-action="increase"]').disabled,true);
+  assert.equal(chunkEl.querySelector('[data-seq-action="decrease"]').disabled,false);
+  for(let i=0;i<5;i++) click('[data-seq-action="decrease"]');
+  assert.equal(s.chunks[0].duration,4);
+  assert.equal(chunkEl.querySelector('[data-seq-action="decrease"]').disabled,true);
+  assert.equal(chunkEl.querySelector('[data-seq-action="increase"]').disabled,false);
+  click('[data-seq-action="increase"]'); assert.equal(s.chunks[0].duration,5);
+  change(minSelect,7);
+  assert.deepEqual(s.durationRange,{min:7,max:8});
+  assert.deepEqual(s.chunks.map(c=>c.duration),[7,7,8]);
+  change(maxSelect,5);
+  assert.deepEqual(s.durationRange,{min:5,max:5});
+  assert.equal(s.defaultDuration,5); assert.ok(s.chunks.every(c=>c.duration===5));
+  input("[data-seq-default]","15");
+  assert.equal(s.defaultDuration,5);
+  assert.deepEqual(loadSequence(window.localStorage).chunks.map(c=>c.duration),[5,5,5]);
+  await window.happyDOM.close();
+});
+
+test("scene directive chips update state deterministically and block contradictory directions",async()=>{
+  const {window,root,workspace,click,input,errors}=await sequenceFixture(),s=workspace.state;
+  addChunk(s); addChunk(s); workspace.refresh();
+  const chunksEls=root.querySelectorAll("[data-chunk]");
+  assert.equal(chunksEls.length,3);
+  assert.equal(chunksEls[0].querySelector('[data-seq-directives]').getAttribute("aria-label"),"Scene directives");
+  assert.ok(chunksEls[0].querySelector('[data-seq-directives]').textContent.includes("Scene directives"));
+  assert.equal(chunksEls[0].querySelector('[data-seq-directive="start_anchor"]').disabled,true);
+  assert.equal(chunksEls[0].querySelector("[data-seq-directive-anchor]").disabled,true);
+  assert.equal(chunksEls[0].querySelector("[data-seq-directive-anchor]").options.length,0);
+  for(const el of chunksEls[0].querySelectorAll("[data-seq-directive]")) assert.equal(el.checked,false);
+  assert.equal(chunksEls[0].querySelector('[data-seq-directive="camera"]').getAttribute("aria-label"),"Static camera");
+  for(const label of ["Opens on the last frame of scene","Static camera","Single continuous shot","No spoken dialogue","No non-diegetic music","No on-screen text","End on held pose"]) assert.ok(root.textContent.includes(label),label);
+  const second=chunksEls[1],third=chunksEls[2];
+  const secondAnchorSelect=second.querySelector("[data-seq-directive-anchor]");
+  assert.deepEqual([...secondAnchorSelect.options].map(option=>option.value),[s.chunks[0].id]);
+  assert.equal(secondAnchorSelect.value,s.chunks[0].id);
+  assert.equal(second.querySelector('[data-seq-directive="start_anchor"]').disabled,false);
+  assert.deepEqual([...third.querySelector("[data-seq-directive-anchor]").options].map(option=>option.value),[s.chunks[0].id,s.chunks[1].id]);
+  const toggle=(el,checked)=>{el.checked=checked;el.dispatchEvent(new window.Event("change",{bubbles:true}));};
+  const box=(chunkEl,type)=>chunkEl.querySelector(`[data-seq-directive="${type}"]`);
+  toggle(box(second,"camera"),true);
+  assert.deepEqual(s.chunks[1].directives,[{type:"camera"}]);
+  assert.equal(loadSequence(window.localStorage).chunks[1].directives[0].type,"camera");
+  toggle(box(second,"camera"),true);
+  assert.deepEqual(s.chunks[1].directives,[{type:"camera"}]);
+  toggle(box(second,"camera"),false);
+  assert.deepEqual(s.chunks[1].directives,[]);
+  assert.equal(box(second,"camera").checked,false);
+  for(const type of ["music","text","dialogue","shots","end_hold"]) toggle(box(second,type),true);
+  assert.deepEqual(s.chunks[1].directives.map(directive=>directive.type),["shots","dialogue","music","text","end_hold"]);
+  for(const type of ["shots","dialogue","music","text","end_hold"]) toggle(box(second,type),false);
+  assert.deepEqual(s.chunks[1].directives,[]);
+  toggle(box(second,"start_anchor"),true);
+  assert.deepEqual(s.chunks[1].directives,[{type:"start_anchor",target:s.chunks[0].id}]);
+  const thirdAnchorSelect=third.querySelector("[data-seq-directive-anchor]");
+  thirdAnchorSelect.value=s.chunks[1].id; thirdAnchorSelect.dispatchEvent(new window.Event("change",{bubbles:true}));
+  assert.deepEqual(s.chunks[2].directives,[{type:"start_anchor",target:s.chunks[1].id}]);
+  assert.equal(box(third,"start_anchor").checked,true);
+  const thirdAnchorSelect2=third.querySelector("[data-seq-directive-anchor]");
+  thirdAnchorSelect2.value=s.chunks[0].id; thirdAnchorSelect2.dispatchEvent(new window.Event("change",{bubbles:true}));
+  assert.deepEqual(s.chunks[2].directives,[{type:"start_anchor",target:s.chunks[0].id}]);
+  const instruction=second.querySelector("[data-seq-instruction]");
+  input(instruction,"Pan left slowly");
+  assert.equal(s.chunks[1].instruction,"Pan left slowly");
+  toggle(box(second,"camera"),true);
+  assert.match(errors.at(-1),/Static camera/); assert.match(errors.at(-1),/camera/);
+  assert.deepEqual(s.chunks[1].directives,[{type:"start_anchor",target:s.chunks[0].id}]);
+  assert.equal(box(second,"camera").checked,false);
+  input(instruction,"No panning at all");
+  toggle(box(second,"camera"),true);
+  assert.deepEqual(s.chunks[1].directives.map(directive=>directive.type),["start_anchor","camera"]);
+  input(instruction,"Pan right");
+  assert.match(errors.at(-1),/Static camera/);
+  assert.equal(s.chunks[1].instruction,"No panning at all");
+  assert.equal(instruction.value,"No panning at all");
+  toggle(box(second,"start_anchor"),false);
+  input(instruction,"Hard cut to her face");
+  toggle(box(second,"shots"),true);
+  assert.match(errors.at(-1),/Single continuous shot/);
+  assert.deepEqual(s.chunks[1].directives.map(directive=>directive.type),["camera"]);
+  assert.equal(box(second,"shots").checked,false);
+  input(instruction,"No hard cut, camera stays still");
+  toggle(box(second,"shots"),true);
+  assert.deepEqual(s.chunks[1].directives.map(directive=>directive.type),["camera","shots"]);
+  toggle(box(third,"start_anchor"),false);
+  input(third.querySelector("[data-seq-instruction]"),"Hard cut to the next room");
+  toggle(box(third,"start_anchor"),true);
+  assert.match(errors.at(-1),/Opens on the last frame of scene/);
+  assert.deepEqual(s.chunks[2].directives,[]);
+  const thirdSelect=third.querySelector("[data-seq-directive-anchor]");
+  thirdSelect.value=s.chunks[0].id; thirdSelect.dispatchEvent(new window.Event("change",{bubbles:true}));
+  assert.match(errors.at(-1),/anchor/i);
+  assert.deepEqual(s.chunks[2].directives,[]);
+  input(third.querySelector("[data-seq-instruction]"),"No hard cut, she turns");
+  toggle(box(third,"start_anchor"),true);
+  assert.deepEqual(s.chunks[2].directives,[{type:"start_anchor",target:s.chunks[1].id}]);
+  assert.deepEqual(loadSequence(window.localStorage).chunks[2].directives,[{type:"start_anchor",target:s.chunks[1].id}]);
+  await window.happyDOM.close();
+});
+
+test("scene directive controls stay disabled while the controller is busy",async()=>{
+  let send,payload; const pending=deferred();
+  const f=await sequenceFixture({run:(p,emit)=>{payload=p;send=emit;return pending.promise;}});
+  const {window,root,workspace,flush}=f;
+  addChunk(workspace.state); workspace.state.chunks[1].prompt="kept"; workspace.refresh();
+  const firstChunk=root.querySelectorAll("[data-chunk]")[0],secondChunk=root.querySelectorAll("[data-chunk]")[1];
+  assert.equal(firstChunk.querySelector('[data-seq-directive="start_anchor"]').disabled,true);
+  assert.equal(firstChunk.querySelector('[data-seq-directive="camera"]').disabled,false);
+  assert.equal(secondChunk.querySelector('[data-seq-directive="camera"]').disabled,false);
+  const operation=workspace.controller.start(); await flush();
+  assert.equal(workspace.controller.busy,true);
+  assert.ok([...root.querySelectorAll("[data-seq-directive]")].every(box=>box.disabled));
+  assert.ok([...root.querySelectorAll("[data-seq-directive-anchor]")].every(select=>select.disabled));
+  const camera=secondChunk.querySelector('[data-seq-directive="camera"]');
+  camera.checked=true; camera.dispatchEvent(new window.Event("change",{bubbles:true}));
+  assert.deepEqual(workspace.state.chunks[1].directives,[]);
+  send({type:"chunk",operation_id:payload.operation_id,chunk_id:workspace.state.chunks[0].id,prompt:"done"});
+  pending.resolve(); await operation;
+  assert.equal(workspace.controller.busy,false);
+  assert.equal(root.querySelectorAll("[data-chunk]")[0].querySelector('[data-seq-directive="start_anchor"]').disabled,true);
+  assert.equal(root.querySelectorAll("[data-chunk]")[0].querySelector('[data-seq-directive="camera"]').disabled,false);
+  assert.equal(root.querySelectorAll("[data-chunk]")[1].querySelector('[data-seq-directive="camera"]').disabled,false);
+  assert.equal(root.querySelectorAll("[data-chunk]")[1].querySelector("[data-seq-directive-anchor]").disabled,false);
+  await window.happyDOM.close();
+});
+
+test("deleting a chunk clears dependent anchors and shows the workspace notice",async()=>{
+  const {window,root,workspace,click}=await sequenceFixture(),s=workspace.state;
+  addChunk(s); addChunk(s); workspace.refresh();
+  const [a,b,c]=s.chunks;
+  b.directives=[{type:"start_anchor",target:a.id},{type:"camera"}];
+  c.directives=[{type:"start_anchor",target:a.id}];
+  workspace.refresh();
+  const notice=root.querySelector("[data-seq-notice]");
+  assert.equal(notice.getAttribute("role"),"status"); assert.equal(notice.hidden,true);
+  click('[data-seq-action="delete"]');
+  assert.deepEqual(s.chunks.map(chunk=>chunk.id),[b.id,c.id]);
+  assert.deepEqual(b.directives,[{type:"camera"}]);
+  assert.deepEqual(c.directives,[]);
+  assert.equal(notice.hidden,false);
+  assert.match(notice.textContent,/anchor/i); assert.match(notice.textContent,/2/);
+  assert.deepEqual(loadSequence(window.localStorage).chunks.map(chunk=>chunk.directives),[[{type:"camera"}],[]]);
+  const els=root.querySelectorAll("[data-chunk]");
+  assert.equal(els[0].querySelector('[data-seq-directive="start_anchor"]').disabled,true);
+  assert.deepEqual([...els[1].querySelector("[data-seq-directive-anchor]").options].map(option=>option.value),[b.id]);
+  assert.equal(els[1].querySelector('[data-seq-directive="start_anchor"]').disabled,false);
+  assert.equal(els[1].querySelector('[data-seq-directive="start_anchor"]').checked,false);
+  click('[data-seq-action="delete"]');
+  assert.equal(notice.hidden,true);
+  assert.equal(s.chunks.length,1);
+  await window.happyDOM.close();
+});
+
+test("a normalized Sequence draft loads its range and directives into the editor",async()=>{
+  const {draftFile}=await import("../web/draft_files.js");
+  const {window,root,workspace}=await sequenceFixture();
+  const source=newSequence();
+  source.outputFormat="compact"; source.instructions=COMPACT_SEQUENCE_INSTRUCTIONS;
+  source.durationRange={min:3,max:9}; source.defaultDuration=7;
+  source.chunks[0].duration=4; addChunk(source); source.chunks[1].duration=8;
+  source.chunks[1].directives=[{type:"start_anchor",target:source.chunks[0].id},{type:"camera"},{type:"end_hold"}];
+  const draft=draftFile("sequence",source);
+  workspace.loadDraft(draft.content);
+  const s=workspace.state;
+  assert.deepEqual(s.durationRange,{min:3,max:9});
+  assert.equal(s.defaultDuration,7);
+  assert.deepEqual(s.chunks[0].directives,[]);
+  assert.deepEqual(s.chunks[1].directives.map(directive=>directive.type),["start_anchor","camera","end_hold"]);
+  assert.equal(s.chunks[1].directives[0].target,s.chunks[0].id);
+  assert.equal(root.querySelector("[data-seq-range-min]").value,"3");
+  assert.equal(root.querySelector("[data-seq-range-max]").value,"9");
+  const slider=root.querySelector("[data-seq-default]");
+  assert.equal(slider.min,"3"); assert.equal(slider.max,"9"); assert.equal(slider.value,"7");
+  const els=root.querySelectorAll("[data-chunk]");
+  assert.equal(els.length,2);
+  assert.equal(els[1].querySelector('[data-seq-directive="camera"]').checked,true);
+  assert.equal(els[1].querySelector('[data-seq-directive="end_hold"]').checked,true);
+  assert.equal(els[1].querySelector('[data-seq-directive="start_anchor"]').checked,true);
+  assert.equal(els[1].querySelector("[data-seq-directive-anchor]").value,s.chunks[0].id);
+  assert.deepEqual(loadSequence(window.localStorage).durationRange,{min:3,max:9});
+  assert.deepEqual(loadSequence(window.localStorage).chunks[1].directives.map(directive=>directive.type),["start_anchor","camera","end_hold"]);
   await window.happyDOM.close();
 });

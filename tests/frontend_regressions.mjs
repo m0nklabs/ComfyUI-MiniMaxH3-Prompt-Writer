@@ -1,4 +1,5 @@
 import "./writer_book.mjs";
+import "./sequence_history.mjs";
 import "./writer_node.mjs";
 import "./focus_lifecycle.mjs";
 import "./api_sampling.mjs";

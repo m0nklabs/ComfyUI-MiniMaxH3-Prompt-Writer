@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { draftFile, draftFilename, parseDraft } from "../web/draft_files.js";
-import { newSequence } from "../web/sequence_state.js";
+import { DEFAULT_SEQUENCE_INSTRUCTIONS, COMPACT_SEQUENCE_INSTRUCTIONS, LEGACY_DEFAULT_SEQUENCE_INSTRUCTIONS, LEGACY_COMPACT_SEQUENCE_INSTRUCTIONS, newSequence, addChunk } from "../web/sequence_state.js";
 import { buildGeneratePayload, buildRefinePayload } from "../web/studio_state.js";
 
 test("draft filenames identify the workspace and local save time",()=>{
@@ -82,4 +82,78 @@ test("portable Single and Sequence drafts preserve long briefs",()=>{
   for(const [kind,content] of [["single",single],["sequence",sequence]]) {
     assert.equal(parseDraft(JSON.stringify(draftFile(kind,content))).content.brief,brief);
   }
+});
+
+test("Sequence drafts round-trip duration range and scene directives with fresh chunk ids",()=>{
+  const state=newSequence();
+  state.durationRange={min:3,max:9}; state.defaultDuration=7;
+  state.chunks[0].duration=4; addChunk(state); state.chunks[1].duration=8;
+  state.chunks[1].directives=[{type:"start_anchor",target:state.chunks[0].id},{type:"camera"},{type:"end_hold"}];
+  state.chunks[1].undo=["old"]; state.chunks[1].additions=["asset"]; state.first="frame";
+  const draft=draftFile("sequence",state,["Reference: portrait.png"]);
+  assert.deepEqual(draft.content.durationRange,{min:3,max:9});
+  assert.equal(draft.content.defaultDuration,7);
+  assert.deepEqual(draft.content.chunks[0].directives,[]);
+  assert.deepEqual(draft.content.chunks[1].directives.map(directive=>directive.type),["start_anchor","camera","end_hold"]);
+  assert.equal(draft.content.chunks[1].directives[0].target,draft.content.chunks[0].id);
+  assert.notEqual(draft.content.chunks[1].directives[0].target,state.chunks[0].id);
+  assert.notEqual(draft.content.chunks[0].id,state.chunks[0].id);
+  assert.deepEqual(draft.content.chunks[1].undo,[]);
+  assert.deepEqual(draft.content.chunks[1].additions,[]);
+  assert.equal(draft.content.first,null);
+  assert.deepEqual(draft.media,["Reference: portrait.png"]);
+  const loaded=parseDraft(JSON.stringify(draft));
+  assert.deepEqual(loaded.content.durationRange,{min:3,max:9});
+  assert.deepEqual(loaded.content.chunks.map(chunk=>chunk.duration),[4,8]);
+  assert.deepEqual(loaded.content.chunks[0].directives,[]);
+  assert.deepEqual(loaded.content.chunks[1].directives.map(directive=>directive.type),["start_anchor","camera","end_hold"]);
+  assert.equal(loaded.content.chunks[1].directives[0].target,loaded.content.chunks[0].id);
+  assert.notEqual(loaded.content.chunks[1].directives[0].target,draft.content.chunks[0].id);
+  assert.deepEqual(loaded.content.chunks[1].undo,[]);
+  assert.deepEqual(loaded.media,["Reference: portrait.png"]);
+});
+
+test("older Sequence drafts without new fields normalize with defaults and legacy defaults migrate",()=>{
+  const legacy={format:"h3-writer-draft",version:1,kind:"sequence",content:{
+    aspectRatio:"16:9",brief:"Old brief",instructions:LEGACY_DEFAULT_SEQUENCE_INSTRUCTIONS,defaultDuration:12,outputFormat:"official",
+    chunks:[{id:"chunk-one",duration:10,instruction:"Old direction",prompt:"Old prompt"},{id:"chunk-two",duration:8,instruction:"",prompt:""}],
+    copyFormat:{format:"prompts",template:"{prompt}",separator:"\n\n"},
+  }};
+  const loaded=parseDraft(JSON.stringify(legacy));
+  assert.deepEqual(loaded.content.durationRange,{min:1,max:15});
+  assert.deepEqual(loaded.content.chunks.map(chunk=>chunk.directives),[[],[]]);
+  assert.equal(loaded.content.instructions,DEFAULT_SEQUENCE_INSTRUCTIONS);
+  assert.deepEqual(loaded.content.chunks.map(chunk=>chunk.duration),[10,8]);
+  assert.equal(loaded.content.chunks[0].instruction,"Old direction");
+  assert.notEqual(loaded.content.chunks[0].id,"chunk-one");
+  const compact={...legacy,content:{...legacy.content,instructions:LEGACY_COMPACT_SEQUENCE_INSTRUCTIONS,outputFormat:"compact"}};
+  assert.equal(parseDraft(JSON.stringify(compact)).content.instructions,COMPACT_SEQUENCE_INSTRUCTIONS);
+  const custom={...legacy,content:{...legacy.content,instructions:"My exact instructions"}};
+  assert.equal(parseDraft(JSON.stringify(custom)).content.instructions,"My exact instructions");
+});
+
+test("Sequence drafts reject invalid duration ranges, durations and scene directives",()=>{
+  const base=()=>{ const state=newSequence(); addChunk(state); return JSON.parse(JSON.stringify({format:"h3-writer-draft",version:1,kind:"sequence",content:{...state,media:[]}})); };
+  assert.doesNotThrow(()=>parseDraft(JSON.stringify(base())));
+  const mutate=fn=>{ const value=base(); fn(value.content); return ()=>parseDraft(JSON.stringify(value)); };
+  for(const bad of [
+    {min:0,max:15},{min:1,max:16},{min:2.5,max:8},{min:9,max:3},{min:3},{min:1,max:15,extra:1},"1-15",null,
+  ]) assert.throws(mutate(content=>{content.durationRange=bad;}),Error,`durationRange ${JSON.stringify(bad)}`);
+  assert.throws(mutate(content=>{content.defaultDuration=16;}),/default duration/);
+  assert.throws(mutate(content=>{content.durationRange={min:3,max:9};content.defaultDuration=5;content.chunks[0].duration=1;content.chunks[1].duration=5;}),/chunk duration/);
+  assert.throws(mutate(content=>{content.durationRange={min:3,max:9};content.defaultDuration=5;content.chunks[0].duration=5;content.chunks[1].duration=10;}),/chunk duration/);
+  assert.throws(mutate(content=>{content.chunks[1].directives=[{type:"unknown"}];}),/Unknown/);
+  assert.throws(mutate(content=>{content.chunks[1].directives=[{type:"camera"},{type:"camera"}];}),/Duplicate/);
+  assert.throws(mutate(content=>{content.chunks[1].directives=[{type:"camera",target:content.chunks[0].id}];}),/only type/);
+  assert.throws(mutate(content=>{content.chunks[1].directives=[{type:"start_anchor",target:content.chunks[1].id}];}),/earlier/);
+  assert.throws(mutate(content=>{content.chunks[1].directives=[{type:"start_anchor",target:"missing"}];}),/earlier/);
+  assert.throws(mutate(content=>{content.chunks[0].directives=[{type:"start_anchor",target:content.chunks[1].id}];}),/earlier/);
+  assert.throws(mutate(content=>{content.chunks[1].directives="camera";}),/list/);
+  assert.throws(mutate(content=>{content.chunks[1].directives=[null];}),/object/);
+  assert.throws(mutate(content=>{content.chunks[0].id=content.chunks[1].id;}),/unique/);
+  const valid=base(); valid.content.chunks[1].directives=[{type:"start_anchor",target:valid.content.chunks[0].id},{type:"shots"}];
+  assert.doesNotThrow(()=>parseDraft(JSON.stringify(valid)));
+  const tooMany=base(),chunk=tooMany.content.chunks[0];
+  tooMany.content.chunks=Array.from({length:101},(_,index)=>({...chunk,id:`chunk-${index}`,directives:[]}));
+  assert.throws(()=>parseDraft(JSON.stringify(tooMany)),/1-100/);
 });

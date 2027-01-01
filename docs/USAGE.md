@@ -53,10 +53,12 @@ Reopen Writer at the same address with the same browser profile and ComfyUI user
 
 Select **History** next to **Generated prompt**. Search by name, prompt, brief or file name. Writer remembers which list you opened last. Select **Back to editor** to return.
 
-- **Recent** keeps the last 50 successful generations and revisions across H3 Video and H3 Image. Each workspace shows its own results. Sequence and Music 3 use their own editors.
+- **Recent** keeps the last 50 successful generations and revisions across H3 Video and H3 Image. Each workspace shows its own results. A completed Sequence run adds one entry containing all its prompts; Music 3 uses its own editor.
 - **Saved** keeps the copies you name. In the editor, select **Save work** next to **Copy prompt**, enter a name and select **Save**. This saves the brief, prompt, media and scene settings for the current mode. You can save before generating.
 
 Choose **Brief only** to save just the text of your brief. Later, open the entry and select **Use brief** to try it with different media. Your current prompt and files stay in place.
+
+In **Sequence**, **Save work** and **History** work the same way. **Save work** stores the full sequence: brief, instructions, output and copy format, duration range, every chunk with its direction, prompt, directives and chunk history, plus First, Last and all reference assignments. **History** shows one Recent entry per completed Sequence run; failed, cancelled or attention runs are not added. Opening an entry restores the sequence in a new tab, and missing media is marked the same way as in Single. **Brief only** is not offered for a sequence.
 
 To reopen a complete entry with its media, select **Open in new tab**. To copy the text instead, use **Copy prompt** or **Copy brief**.
 
@@ -74,13 +76,13 @@ Return to the tab and select **Cancel** for an active request or **Remove from q
 
 Use **History > … > Save text draft** or **Load text draft** in Single or H3 Image. In Sequence, use **Actions**.
 
-The JSON file includes the text, writing instructions and scene settings, but no media files, models or credentials. Sequence also keeps chunk directions, output format and copy formatting.
+The JSON file includes the text, writing instructions and scene settings, but no media files, models or credentials. Sequence also keeps chunk directions, duration range, scene directives, output format and copy formatting.
 
 Select **Load draft** to open the file in a new tab. Single drafts also restore the matching instructions in Settings. Use the file names and Sequence assignments in **Technical details** to reattach the right files before generating.
 
 ## Sequence
 
-Choose **Sequence** to write several H3 prompts from one Creative Brief. Add chunks and set their durations, from 1 to 15 seconds each. **New chunk duration** applies to the next added chunk. On first use, a short example fills Creative Brief while chunk prompts stay empty. Edit or clear it; saved edits and empty briefs stay as you left them. The sequence keeps its own draft. It does not join videos, connect a workflow, or assume how you will use the chunks.
+Choose **Sequence** to write several H3 prompts from one Creative Brief. Add chunks and set their durations within a configurable 1–15 second range (default 1–15). **Chunk duration range** sets the minimum and maximum; changing it clamps existing chunks and updates the new-chunk slider and chunk steppers. **New chunk duration** applies to the next added chunk. On first use, a short example fills Creative Brief while chunk prompts stay empty. Edit or clear it; saved edits and empty briefs stay as you left them. The sequence keeps its own draft. It does not join videos, connect a workflow, or assume how you will use the chunks.
 
 For a multi-chunk operation, Writer makes one internal semantic planning call to allocate development and intended ending states for the requested chunks. It then makes one generation call per requested chunk, in order. A sequence with only one chunk skips planning. Official output is a full standalone MiniMax H3 prompt, with its own scene description and local `[Shot 1]` numbering. Compact output is a standalone descriptive video prompt in natural language.
 
@@ -103,6 +105,18 @@ N/A
 Sound stays modest and natural. When you request music, the music field briefly describes it. Without a music request, or when you ask for no music, it stays `N/A`. Useful media literals and local timing remain available.
 
 Both formats share the same brief, media, planner, Chunk Direction, continuity and Generate/Refine behavior. Switching format affects future generations. It does not convert existing prompts or overwrite custom instructions. Restore default resets instructions for the selected format. Compact checks its description, sound fields, media labels and local timing. Missing sound content is not invented by format correction. A format correction cannot rewrite the scene.
+
+### Duration statement
+
+Every newly generated or refined chunk states its local duration in the narrative. Official places the canonical `Duration: 8 seconds.` immediately after `[Shot 1]`; use `Duration: 1 second.` for a one-second chunk. Compact places it at the start of the description, or immediately after an opening `[Shot 1]` when the description begins with one. Existing prompts are never rewritten. A missing or wrong statement receives the one format correction and then the normal attention marker. Custom Sequence Instructions can change writing guidance but cannot remove this requirement.
+
+### Scene directives
+
+Each chunk has **Scene directives** with checkboxes for common constraints: **Opens on the last frame of scene N** (choose an earlier scene; the previous chunk is the default), **Static camera**, **Single continuous shot**, **No spoken dialogue**, **No non-diegetic music**, **No on-screen text** and **End on held pose**.
+
+Directives apply only to their chunk. Writer adds them as mandatory constraints to both the planning call and the writing call for that chunk. A start anchor is a text continuity instruction: for the previous chunk it uses the normal predecessor context, and for an earlier non-adjacent chunk Writer includes a bounded excerpt of that scene's accepted prompt and its final-state note when available. Writer writes prompts and does not generate video or extract frames, so the anchor does not attach a last-frame image.
+
+Directives are stored as structured data, not prose, so they survive drafts, Save work and History. A start anchor refers to a chunk, so deleting that chunk clears the directive and shows a notice. A directive whose request contradicts the chunk's own Chunk Direction is refused before generation: a cut or transition request against **Single continuous shot** or a start anchor, and a camera-movement request against **Static camera**. Negated wording such as "no cuts" or "no camera moves" is not a conflict. Single continuous shot is also checked on the generated prompt: extra shot headers are rejected and the chunk shows attention.
 
 ### Media and guides
 
@@ -134,9 +148,9 @@ Templates support `{prompt}`, `{index}`, `{start}`, `{end}`, and `{duration}`. T
 
 Planning improves continuity but does not guarantee natural pacing or exact visual fidelity. Some models still stretch a short action across chunks. Review the boundary states, reference tags, and timing before using the prompts. Clear directions help when a brief provides too little action for the requested duration.
 
-A structurally invalid plan stops generation with an error. There is no fallback or hidden semantic repair. Lossless cleanup removes a complete outer Markdown fence and normalizes unambiguous local timestamp typos such as `05:000` to `00:05.000`. A value like `05:00` is normalized only when the chunk duration leaves one plausible in-range time, such as five seconds in a ten-second chunk. It never invents sections, moves events, or rewrites dialogue. Format-specific checks reject incomplete required content, invalid local shots or timestamps, unavailable media labels, and missing required frame anchors. It checks syntax and media contracts, not story quality.
+A structurally invalid plan stops generation with an error. There is no fallback or hidden semantic repair. Lossless cleanup removes a complete outer Markdown fence and normalizes unambiguous local timestamp typos such as `05:000` to `00:05.000`. A value like `05:00` is normalized only when the chunk duration leaves one plausible in-range time, such as five seconds in a ten-second chunk. It never invents sections, moves events, or rewrites dialogue. Format-specific checks reject incomplete required content, invalid local shots or timestamps, unavailable media labels, a missing or wrong duration statement, violations of the Single continuous shot directive, and missing required frame anchors. It checks syntax and media contracts, not story quality.
 
-For Official image-only Reference inputs, Writer corrects impossible video/audio task labels from the assigned media roles. This changes only task metadata. Writer allows at most one format correction per chunk with the same writing contract and media. Compact correction can remove stray official headings while preserving description and sound content. It does not change the plan or intentionally rewrite scene content. Ambiguous timing and missing content are left for review.
+For Official image-only Reference inputs, Writer corrects impossible video/audio task labels from the assigned media roles. This changes only task metadata. Writer allows at most one format correction per chunk with the same writing contract and media. Compact correction can remove stray official headings while preserving description and sound content. A correction may add or replace only the canonical duration statement; any other narrative change is rejected. It does not change the plan or intentionally rewrite scene content. Ambiguous timing and missing content are left for review.
 
 During generation, chunks show Queued, Generating, Checking, or Repairing. Each completed prompt replaces its previous version, which stays in Undo/Redo. Cancellation or an error leaves unfinished chunks unchanged. A failed format check keeps the model output with a small orange attention icon. Hover, focus, or select it for an explanation and a suggested fix. Regenerate, Refine, or edit that prompt directly. Manual edits clear the warning from the previous model output. Runtime and planning errors remain visible until dismissed. Longer prompts, references, and planning context can exceed the model's context limit. See [Sequence troubleshooting](TROUBLESHOOTING.md#sequence-stops-or-repeats-an-action).
 
@@ -324,6 +338,8 @@ Select **Save** to use your instructions with any provider. **Reset to default**
 New [H3 Prompt Writer nodes](WRITER_NODE.md) also use the Standard or Reference instructions you saved in this browser profile. Unsaved edits do not affect **Generate now** or **From brief**.
 
 Music 3 has a collapsed **System prompt** control in its workspace. It contains separate **Caption** and **Lyrics** profiles. The collapsed row shows **Custom** when either profile has an override. These prompts apply through the selected provider in the same way as the H3 profiles.
+
+**Sequence Instructions** are edited in the Sequence workspace, not in Settings. The default instructions ask for the duration statement; **Restore default** resets them. Custom Sequence Instructions can change style and guidance, but they cannot remove objective checks such as the duration statement, required sections, local timing or scene directives.
 
 ## Lifecycle controls
 
