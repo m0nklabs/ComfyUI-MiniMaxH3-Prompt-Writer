@@ -13,6 +13,7 @@ import { promptHighlightMarkup } from "./prompt_highlights.js";
 import { MAX_VIDEO_SECONDS, fitTextarea, bindCreativeBriefSize, generationButtonMarkup, sequenceNotificationOptions, aspectRatioMarkup, bindAspectRatio, updateDuration, splitMenuMarkup, setSplitMenuOpen, copyButtonMarkup } from "./writer_controls.js";
 import { mediaVisualDescriptor } from "./media_visual.js";
 import { createSequenceWorkspace } from "./sequence_workspace.js";
+import { sequenceHostBusy, settleSequenceRun } from "./sequence_host.js";
 import { generateSequence, cancelSequence } from "./api/sequence.js";
 import { app } from "/scripts/app.js";
 import { selectProjector, cancel, clearMedia, diagnoseGGUFRuntime, disconnectApiProvider, freeComfyVram, generate, getApiProviderModels, getApiProviderPresets, getGuides, getModels, getOllamaStatus, getStatus, getSystemPrompt, probeApiProvider, probeExternalServer, refine, removeMedia, reorderMedia, unloadModel, uploadMedia } from "./api/h3studio.js";
@@ -4455,7 +4456,7 @@ function createStudio() {
     saveTemplate: (template) => studio.book?.saveTemplate?.(template),
     deleteTemplate: (id) => studio.book?.deleteTemplate?.(id),
     onPersist: () => studio.book?.changed(),
-    isBusy: () => studio.requestBusy || Boolean(studio.book?.queue?.busy),
+    isBusy: () => sequenceHostBusy(studio),
     snapshot: () => {
       if (!studio.selectedModel?.runtime_ready) throw new Error("Select a ready prompt model in Settings.");
       studio.modelSelectionRevision = (studio.modelSelectionRevision || 0) + 1;
@@ -4476,10 +4477,7 @@ function createStudio() {
     },
     refresh: () => { syncWorkspace(); renderMedia(studio.mode); },
     clearMedia: () => clearCurrentMedia(),
-    settled: (status) => {
-      if (status === "complete") studio.book?.recordSequenceRun?.(status);
-      studio.desktopNotifications.notify(status === "complete" ? "Sequence generation finished." : "Sequence needs attention. Open Writer for details.");
-    },
+    settled: (status) => settleSequenceRun(studio, status),
     error(error) {
       const chunk = error.chunkId && Array.from(root.querySelectorAll("[data-chunk]")).find(el => el.dataset.chunk === error.chunkId);
       const note = chunk?.querySelector("[data-seq-attention]");
