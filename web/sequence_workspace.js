@@ -452,7 +452,8 @@ export function createSequenceWorkspace(host) {
     });
   }
   function setEnabled(value) {
-    if(value===enabled || (!enabled && host.isBusy())) return;
+    // Refuse both selector directions while a Sequence run, outline plan, or Writer queue is busy.
+    if(value===enabled || host.isBusy()) return;
     if(!value) { controller.leave(); outlineReview=null; planningOutline=false; pendingTemplate=null; }
     enabled=value; reader=false; selection=null; activeTarget=null;
     if(enabled && syncMedia()) persist();

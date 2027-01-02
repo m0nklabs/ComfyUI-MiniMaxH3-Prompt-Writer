@@ -185,9 +185,17 @@ test("real DOM Add/Delete, shell sync and repeated workspace switches preserve D
   assert.equal(root.querySelector("[data-seq-prompt]"),promptNode);
   const shortcut=new window.KeyboardEvent("keydown",{key:"Enter",ctrlKey:true,bubbles:true,cancelable:true});promptNode.dispatchEvent(shortcut);assert.equal(shortcut.defaultPrevented,true);
   const nativeUndo=new window.KeyboardEvent("keydown",{key:"z",ctrlKey:true,bubbles:true,cancelable:true});promptNode.dispatchEvent(nativeUndo);assert.equal(nativeUndo.defaultPrevented,false);
-  click('[data-seq-action="single"]');callback({type:"chunk",operation_id:payload.operation_id,chunk_id:workspace.state.chunks[0].id,prompt:"late"});
-  pending.resolve();await operation;click('[data-seq-action="sequence"]');
-  assert.equal(workspace.state.chunks[0].prompt,"manual current text");assert.equal(workspace.active,true);assert.deepEqual(errors,[]);
+  // The busy selector refuses to leave Sequence, so the run stays active.
+  click('[data-seq-action="single"]');assert.equal(workspace.active,true);assert.equal(workspace.controller.busy,true);
+  // A chunk outside this run is ignored; finish the requested chunks normally.
+  callback({type:"chunk",operation_id:payload.operation_id,chunk_id:workspace.state.chunks[0].id,prompt:"late"});
+  const targets=workspace.state.chunks.filter(chunk=>chunk.id!==workspace.state.chunks[0].id);
+  for(const chunk of targets) callback({type:"chunk",operation_id:payload.operation_id,chunk_id:chunk.id,prompt:"AI "+chunk.id});
+  pending.resolve();await operation;
+  assert.equal(workspace.state.chunks[0].prompt,"manual current text");assert.deepEqual(targets.map(chunk=>chunk.prompt),targets.map(chunk=>"AI "+chunk.id));
+  assert.equal(workspace.active,true);assert.equal(workspace.controller.busy,false);assert.deepEqual(errors,[]);
+  click('[data-seq-action="single"]');assert.equal(workspace.active,false);
+  click('[data-seq-action="sequence"]');assert.equal(workspace.active,true);
   await window.happyDOM.close();
 });
 
