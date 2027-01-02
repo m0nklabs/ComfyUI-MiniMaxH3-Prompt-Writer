@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import errno
 import os
 import socket
 import sys
@@ -274,53 +273,55 @@ def _native_path_dialog(kind: str) -> str | None:
         root.destroy()
 
 
-def _has_active_listener(host: str, port: int) -> bool:
-    """Return True when a process is accepting connections on host:port.
+def _configure_listener_socket(sock: socket.socket) -> None:
+    """Apply the platform's bind option to the socket that will serve.
 
-    Only a refused connection proves the port is unused: both a free port and
-    a socket in TIME_WAIT refuse. Windows' SO_REUSEADDR can bind over a live
-    listener, so the port probe checks explicitly instead of trusting a
-    successful bind; timeouts and any other outcome count as busy.
+    POSIX reuses a preferred port left in TIME_WAIT by a previous process.
+    Windows must not enable SO_REUSEADDR, which permits binding over a live
+    listener; exclusive binding keeps an occupied port unavailable instead.
     """
+    if os.name == "nt":
+        exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+        if exclusive is not None:
+            sock.setsockopt(socket.SOL_SOCKET, exclusive, 1)
+        return
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+
+
+def _bind_listener_socket(port: int) -> socket.socket:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-            probe.settimeout(0.5)
-            result = probe.connect_ex((host, port))
-    except OSError:
-        return True
-    if result == 0:
-        return True
-    # errno.ECONNREFUSED is WSAECONNREFUSED on Windows, which is the value
-    # connect_ex returns there.
-    return result != errno.ECONNREFUSED
+        _configure_listener_socket(sock)
+        sock.bind((LOCALHOST, port))
+    except BaseException:
+        sock.close()
+        raise
+    return sock
 
 
-def _pick_port(preferred: int) -> int:
+def _pick_listener_socket(preferred: int) -> socket.socket:
+    """Bind the listener socket that aiohttp will serve and return it open.
+
+    The socket is bound once and kept open through startup, so there is no
+    probe-then-rebind window where another process could take the port.
+    POSIX reuses TIME_WAIT ports with SO_REUSEADDR; Windows binds exclusively
+    without SO_REUSEADDR, so TIME_WAIT on Windows falls back as before.
+    """
     if preferred:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            if not _has_active_listener(LOCALHOST, preferred):
-                try:
-                    sock.bind((LOCALHOST, preferred))
-                except OSError:
-                    pass
-                else:
-                    # A listener may appear between the check and the bind. On
-                    # Windows SO_REUSEADDR can bind over it, so confirm again
-                    # before treating the port as free.
-                    if not _has_active_listener(LOCALHOST, preferred):
-                        return sock.getsockname()[1]
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind((LOCALHOST, 0))
+        try:
+            return _bind_listener_socket(preferred)
+        except OSError:
+            pass
+    sock = _bind_listener_socket(0)
+    if preferred:
         port = sock.getsockname()[1]
-    if preferred:
         print(
             f"Warning: preferred port {preferred} on {LOCALHOST} is unavailable; "
             f"using ephemeral port {port} instead.",
             file=sys.stderr,
             flush=True,
         )
-    return port
+    return sock
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -345,7 +346,8 @@ def main(argv: list[str] | None = None) -> None:
     except FileNotFoundError as error:
         raise SystemExit(f"Configuration error: {error}") from error
 
-    port = _pick_port(settings.port)
+    listener = _pick_listener_socket(settings.port)
+    port = listener.getsockname()[1]
     url = f"http://{LOCALHOST}:{port}/"
     print(f"H3 Prompt Writer Standalone {STANDALONE_VERSION}")
     print(f"Core:     {app[VERSION_KEY]}")
@@ -354,12 +356,13 @@ def main(argv: list[str] | None = None) -> None:
     print("Stop with Ctrl+C.")
     if settings.open_browser:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
-    # The probe uses SO_REUSEADDR so connections in TIME_WAIT do not force a
-    # fallback port. Pass the same setting to the real listener: asyncio only
-    # enables it by default on POSIX. The probe socket is closed before the
-    # listener binds, so a port claimed in that small gap fails on POSIX (on
-    # Windows SO_REUSEADDR could share it instead).
-    web.run_app(app, host=LOCALHOST, port=port, print=None, reuse_address=True)
+    # The served socket is the one picked above and stays bound until aiohttp
+    # takes it over, so there is no probe-then-rebind window where another
+    # process could claim the port.
+    try:
+        web.run_app(app, sock=listener, print=None)
+    finally:
+        listener.close()
 
 
 if __name__ == "__main__":
