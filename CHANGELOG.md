@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.1 - 2027-01-02
+
+### Standalone
+
+- Fixed the standalone server picking an ephemeral port after a quick restart when connections to the previous process were still in `TIME_WAIT`. The server now binds the real listener socket once and keeps it open through startup, handing that same socket to aiohttp instead of probing and binding again. On POSIX the socket uses `SO_REUSEADDR` so `TIME_WAIT` does not force a fallback. On Windows the listener binds exclusively (`SO_EXCLUSIVEADDRUSE` when available) without `SO_REUSEADDR`; an occupied preferred port or a port in `TIME_WAIT` falls back to an ephemeral port (Windows `TIME_WAIT` reuse is not implemented).
+- When a non-zero preferred port is unavailable and the ephemeral fallback is used, the standalone server now prints a clear warning to stderr instead of silently serving on a different port.
+
 ## 0.8.0 - 2027-01-01
 
 ### Sequence
