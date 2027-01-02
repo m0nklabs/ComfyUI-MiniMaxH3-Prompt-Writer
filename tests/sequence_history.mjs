@@ -1,10 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { registerHooks } from "node:module";
 import { currentWork, mediaRefs, newBook, snapshot, fromSnapshot, matchingEntries, recordSequenceRun, clone, withoutPlanPreview, RECENT_LIMIT } from "../web/writer_book.js";
 import { frameLabel, workContents } from "../web/book_ui.js";
 import { newSequence, addChunk } from "../web/sequence_state.js";
 import { createSequenceController } from "../web/sequence_controller.js";
+import { createSequenceWorkspace } from "../web/sequence_workspace.js";
+import { createBookHistory } from "../web/book_history.js";
+import { draftFile, parseDraft } from "../web/draft_files.js";
+import { sequenceHostBusy, settleSequenceRun } from "../web/sequence_host.js";
+import { isTextOnlyDirectModel, isGenerationModeAvailable } from "../web/studio_state.js";
+
+const mainSource = await readFile(new URL("../web/main.js", import.meta.url), "utf8");
 
 const uid = () => crypto.randomUUID();
 const store = () => {
@@ -450,6 +458,7 @@ test("Sequence History and Save work are wired through the Sequence header and o
     history.open("saved");
     assert.equal(q(".h3ps-history").hidden, false);
     assert.equal(root.classList.contains("is-history-open"), true);
+    assert.equal(q(".h3ps-output-panel").classList.contains("is-browsing"), true);
     const names = () => Array.from(root.querySelectorAll("[data-history-entry] strong"), el => el.textContent);
     assert.deepEqual(names(), ["Saved sequence", "Legacy single"]);
     const itemMeta = Array.from(root.querySelectorAll(".h3ps-history-item small"), el => el.textContent);
@@ -489,6 +498,7 @@ test("Sequence History and Save work are wired through the Sequence header and o
     q('[data-history="editor"]').click();
     assert.equal(q(".h3ps-history").hidden, true);
     assert.equal(root.classList.contains("is-history-open"), false);
+    assert.equal(q(".h3ps-output-panel").classList.contains("is-browsing"), false);
 
     // Legacy single detail keeps its own prompt / brief actions.
     history.open("saved");
@@ -537,23 +547,475 @@ test("Sequence History and Save work are wired through the Sequence header and o
   }
 });
 
-test("Sequence History hooks and the existing missing-source restore warning stay wired", async () => {
-  const workspace = await readFile(new URL("../web/writer_workspace.js", import.meta.url), "utf8");
-  const main = await readFile(new URL("../web/main.js", import.meta.url), "utf8");
-  const css = await readFile(new URL("../web/styles/history.css", import.meta.url), "utf8");
-  assert.match(workspace, /const visible = \(\) => book && book\.space !== "music" && !studio\.sequence\.active;/);
-  assert.match(workspace, /const historyVisible = \(\) => book && book\.space !== "music";/);
-  assert.match(workspace, /root\.classList\.toggle\("has-history-tools"/);
-  assert.match(workspace, /historyVisible, action, openWork/);
-  assert.match(workspace, /function recordSequenceRun\(status\)/);
-  assert.match(workspace, /studio\.sequence\.active \|\| book\.space !== "video"/);
-  assert.match(workspace, /recordSequenceRun, restoreVariant/);
-  assert.match(workspace, /session\.assets\.some\(a => a\.status === "missing"\)/);
-  assert.match(workspace, /toast\("Missing source"/);
-  assert.match(workspace, /studio\.sequence\.loadDraft\(clone\(work\.sequence\), work\.inSequence\)/);
-  assert.match(main, /settled: \(status\) => \{[\s\S]{0,220}if \(status === "complete"\) studio\.book\?\.recordSequenceRun\?\.\(status\);[\s\S]{0,220}desktopNotifications\.notify\(/);
-  assert.match(css, /\.h3ps-root:not\(\.has-history-tools\) \.h3ps-history-toggle/);
-  assert.match(css, /\.h3ps-root:not\(\.has-history-tools\) \.h3ps-history-save/);
-  assert.match(css, /\.h3ps-root\.is-sequence\.is-history-open \.h3ps-output-panel \{ display:flex; \}/);
-  assert.match(css, /\.h3ps-root\.is-sequence\.is-history-open \.h3ps-sequence-output \{ display:none; \}/);
+// Headless Writer workspace: the real createWriterWorkspace and
+// createSequenceWorkspace modules, a DOM root and a stubbed book transport.
+let writerWorkspaceModule;
+async function loadWriterWorkspace() {
+  if (!writerWorkspaceModule) {
+    // writer_workspace -> api/h3studio imports ComfyUI's browser path
+    // /scripts/api.js, which Node cannot resolve. Serve a one-line adapter while
+    // the module loads; it reads the per-fixture fetch stub at call time.
+    const hooks = registerHooks({
+      resolve(specifier, context, next) {
+        if (specifier === "/scripts/api.js") return { url:"virtual:h3ps-test-api", shortCircuit:true, format:"module" };
+        return next(specifier, context);
+      },
+      load(url, context, next) {
+        if (url === "virtual:h3ps-test-api") return {
+          format:"module",
+          source:"export const api = { fetchApi: (...args) => globalThis.__h3psTestApiFetch(...args) };",
+          shortCircuit:true,
+        };
+        return next(url, context);
+      },
+    });
+    try { writerWorkspaceModule = await import("../web/writer_workspace.js"); }
+    finally { hooks.deregister(); }
+  }
+  return writerWorkspaceModule;
+}
+
+const mainSyncStart = mainSource.indexOf("function syncModeAvailability()");
+const mainSyncEnd = mainSource.indexOf("function validSingleDuration()", mainSyncStart);
+const draftWiringStart = mainSource.indexOf('const draftInput=root.querySelector("[data-draft-file]");');
+const draftWiringEnd = mainSource.indexOf('root.querySelector("[data-restore-default-drafts]")', draftWiringStart);
+const loadDraftStart = mainSource.indexOf("async function loadTextDraft(");
+const loadDraftEnd = mainSource.indexOf("function updateBriefLayout(", loadDraftStart);
+
+function syncModeAvailabilityFor(studio) {
+  assert.ok(mainSyncStart > 0 && mainSyncEnd > mainSyncStart, "main.js syncModeAvailability must be extractable");
+  return new Function("studio","isTextOnlyDirectModel","isGenerationModeAvailable",
+    mainSource.slice(mainSyncStart, mainSyncEnd) + "; return syncModeAvailability;")(studio, isTextOnlyDirectModel, isGenerationModeAvailable);
+}
+
+const WORKSPACE_DOM = `<div class="h3ps-workspace">
+  <div class="h3ps-input-panel">
+    <div class="h3ps-workspaces"><button type="button" data-workspace="video"></button><button type="button" data-workspace="image"></button><button type="button" data-workspace="music"></button></div>
+    <div class="h3ps-modes"><button type="button" data-mode="T2VA"></button><button type="button" data-mode="Reference"></button><button type="button" data-mode="H3Image"></button><button type="button" data-mode="Music3"></button></div>
+    <div data-video-inputs>
+      <div class="h3ps-section-actions"><div data-clear-control>
+        <button type="button" data-draft-save></button><button type="button" data-draft-load></button>
+        <input type="file" accept=".json,application/json" data-draft-file hidden>
+      </div></div>
+      <div data-h3ps-media></div>
+    </div>
+    <div data-image-inputs><div class="h3ps-section-heading"></div></div>
+    <div data-music-inputs></div>
+  </div>
+  <div class="h3ps-output-panel">
+    <div class="h3ps-output-toolbar"><b>Output</b><span data-output-label>Generated prompt</span></div>
+    <div class="h3ps-output-mobile-toolbar"><span data-output-mobile-label>Generated prompt</span></div>
+    <div class="h3ps-output-actions"><div class="h3ps-editor-wrap"><textarea data-output></textarea></div><button type="button" data-copy></button></div>
+    <div class="h3ps-additional-settings"></div>
+    <div class="h3ps-refine" data-refine-panel hidden><textarea data-refine-instruction></textarea><button type="button" data-refine-restore hidden></button></div>
+    <div class="h3ps-reference-peek" data-reference-peek hidden></div>
+    <input type="range" data-duration-slider><span data-duration-label></span><button type="button" data-duration-fix hidden></button>
+  </div>
+</div>
+<div class="h3ps-modal"></div>
+<footer class="h3ps-footer">
+  <button type="button" data-generate><span data-generate-label></span></button>
+  <span class="h3ps-generation-options"></span>
+  <section data-settings-view hidden></section>
+</footer>
+<div class="h3ps-toast" data-h3ps-toast hidden>
+  <span class="h3ps-toast-copy"><strong data-toast-title></strong><span data-toast-message></span></span>
+  <button type="button" data-toast-action hidden></button>
+</div>`;
+
+function workspaceBook(sequenceState, { inSequence = false, media = [] } = {}) {
+  const b = newBook({ mode:"Reference", modeDrafts:{ Reference:{ brief:"", prompt:"", lyrics:"" } } }, store(), uid);
+  const work = currentWork(b);
+  work.name = "Workspace sequence";
+  work.mode = "Reference";
+  work.sequence = clone(sequenceState || newSequence());
+  work.inSequence = inSequence;
+  work.media = clone(media);
+  b.space = "video";
+  return b;
+}
+
+async function writerWorkspaceFixture(t, { sequenceState = newSequence(), inSequence = false, media = [], missing = false, run = null } = {}) {
+  const { Window } = await import("happy-dom");
+  const { createWriterWorkspace } = await loadWriterWorkspace();
+  const win = new Window(), dom = win.document, root = dom.createElement("div");
+  root.className = "h3ps-root";
+  dom.body.append(root);
+  root.innerHTML = WORKSPACE_DOM;
+  const previous = new Map();
+  for (const [key, value] of Object.entries({ window:win, document:dom, ResizeObserver:win.ResizeObserver,
+    localStorage:win.localStorage, sessionStorage:win.sessionStorage })) {
+    previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    Object.assign(globalThis, { [key]: value });
+  }
+  const previousFetch = Object.getOwnPropertyDescriptor(globalThis, "__h3psTestApiFetch");
+  const serverBook = workspaceBook(sequenceState, { inSequence, media });
+  let revision = 1, writes = 0;
+  const respond = value => new Response(JSON.stringify(value), { status:200 });
+  globalThis.__h3psTestApiFetch = async (url, options) => {
+    const payload = JSON.parse(options.body);
+    if (payload.action === "read") return respond({ scope:"test", revision:1, epoch:1, token:"test-token", book:structuredClone(serverBook) });
+    if (payload.action === "write") { writes++; return respond({ revision:++revision }); }
+    if (payload.action === "restore") return respond({ session_id:"test-session", assets:payload.assets.map(asset => ({ ...asset, status:missing ? "missing" : "ready" })) });
+    if (payload.action === "release") return respond({ ok:true });
+    if (payload.action === "preview") return new Response(new Blob(["preview"]));
+    throw Error("Unexpected workspace action: " + payload.action);
+  };
+  const toasts = [], notifications = [], errors = [];
+  const toastNode = root.querySelector("[data-h3ps-toast]"), toastAction = root.querySelector("[data-toast-action]");
+  const toast = (title, message, details = null, action = null, options = {}) => {
+    toasts.push({ title, message, details, action, options });
+    toastNode.hidden = false;
+    toastNode.querySelector("[data-toast-title]").textContent = title;
+    toastNode.querySelector("[data-toast-message]").textContent = message || "";
+    toastAction.hidden = !action;
+    toastAction.textContent = action?.label || "";
+    toastAction.onclick = action ? () => { toastNode.hidden = true; action.onClick(); } : null;
+    return true;
+  };
+  const studio = { root, mode:"Reference", imageTask:"describe", assets:[], modeDrafts:{ Reference:{ brief:"", prompt:"", lyrics:"" } },
+    sessionId:"", selectedModel:null, lastVideoMode:"Reference", durationSeconds:10, aspectRatio:"16:9",
+    lastModelPrompt:"", lastModelMeta:"", refineRestore:null, aspectControl:{ update(){} }, requestBusy:false,
+    desktopNotifications:{ notify: message => notifications.push(message) } };
+  const syncModeAvailability = syncModeAvailabilityFor(studio);
+  const sequence = createSequenceWorkspace({
+    root, icon:() => "", storage:win.localStorage, assets:() => studio.assets,
+    get ownsWorkspace() { return Boolean(studio.book); },
+    editingVideo: () => Boolean(studio.book) && !["H3Image","Music3"].includes(studio.mode),
+    templates: () => studio.book?.templates?.() || [],
+    saveTemplate: template => studio.book?.saveTemplate?.(template),
+    deleteTemplate: id => studio.book?.deleteTemplate?.(id),
+    onPersist: () => studio.book?.changed(true),
+    isBusy: () => sequenceHostBusy(studio),
+    snapshot: () => ({}), prepare: async () => true, run: run || (async () => {}), cancel: async () => {},
+    busy: busy => {
+      studio.requestBusy = busy;
+      syncModeAvailability();
+      studio.book?.changed(true);
+    },
+    refresh() { syncModeAvailability(); studio.book?.changed(true); },
+    clearMedia: async () => true,
+    settled: status => settleSequenceRun(studio, status),
+    error: error => errors.push(error), copy: async () => {}, insert: () => {},
+  });
+  studio.sequence = sequence;
+  let historyContext;
+  const workspace = createWriterWorkspace({
+    studio, icon:() => "", escape:value => String(value ?? ""), uid, toast, dismiss() {},
+    fields: () => ({ brief:"Single brief", prompt:"Single prompt", lyrics:"" }), saveTextDraft() {}, hasCanvas:false,
+    history: context => { historyContext = context; return createBookHistory(context); },
+    brief: () => null, copy: async () => {}, clearPrompts: async () => true, clearMedia: async () => true,
+    modified() {}, refine() {},
+    refresh() { syncModeAvailability(); },
+  });
+  studio.book = workspace;
+  const flush = async () => { await workspace.storage.flush(); await new Promise(resolve => setImmediate(resolve)); };
+  const waitFor = async (predicate, message) => {
+    for (let i = 0; i < 100; i++) {
+      if (predicate()) return;
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.fail("Timed out waiting for " + message);
+  };
+  t.after(async () => {
+    try { await workspace.storage.flush(); } catch { /* best effort */ }
+    if (previousFetch) Object.defineProperty(globalThis, "__h3psTestApiFetch", previousFetch);
+    else delete globalThis.__h3psTestApiFetch;
+    for (const [key, descriptor] of previous) if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key];
+    await win.happyDOM.close();
+  });
+  await workspace.open();
+  await flush();
+  return {
+    win, root, dom, studio, sequence, workspace, toasts, notifications, errors, syncModeAvailability, flush, waitFor, toast,
+    get book() { return historyContext?.book; },
+    get writes() { return writes; },
+    click: selector => root.querySelector(selector).click(),
+  };
+}
+
+test("the Writer workspace records exactly one Recent entry for a completed Sequence run and none for other outcomes", async t => {
+  const state = newSequence();
+  addChunk(state);
+  state.brief = "Recorded sequence brief";
+  state.chunks[0].prompt = "First finished prompt";
+  state.chunks[1].prompt = "Second finished prompt";
+  const f = await writerWorkspaceFixture(t, { sequenceState: state });
+  const book = f.book;
+  assert.equal(f.sequence.active, false);
+  assert.equal(f.workspace.recordSequenceRun("complete"), null);
+  assert.equal(book.recent.length, 0);
+
+  f.click('[data-seq-action="sequence"]');
+  await f.flush();
+  assert.equal(f.sequence.active, true);
+  for (const status of ["attention", "failed", "cancelled", "incomplete"]) {
+    assert.equal(f.workspace.recordSequenceRun(status), null, status);
+    assert.equal(book.recent.length, 0, status);
+  }
+  const entry = f.workspace.recordSequenceRun("complete");
+  assert.ok(entry);
+  assert.equal(book.recent.length, 1);
+  assert.equal(book.recent[0], entry);
+  assert.equal(book.saved.length, 0);
+  assert.equal(entry.type, "sequence");
+  assert.equal(entry.name, "Workspace sequence");
+  assert.equal(entry.brief, state.brief);
+  assert.equal(entry.prompt, "");
+  assert.equal(entry.sequence.planPreview, null);
+  assert.deepEqual(entry.sequence.chunks.map(chunk => chunk.prompt), ["First finished prompt", "Second finished prompt"]);
+
+  // The main.js settled callback: a completed run is recorded before the
+  // notification reports it; other terminal states only notify.
+  book.recent.length = 0;
+  settleSequenceRun(f.studio, "complete");
+  await f.flush();
+  assert.equal(book.recent.length, 1);
+  assert.equal(book.recent[0].type, "sequence");
+  assert.equal(f.notifications.at(-1), "Sequence generation finished.");
+  for (const status of ["attention", "failed", "cancelled"]) {
+    book.recent.length = 0;
+    settleSequenceRun(f.studio, status);
+    assert.equal(book.recent.length, 0, status);
+    assert.equal(f.notifications.at(-1), "Sequence needs attention. Open Writer for details.", status);
+  }
+
+  // A stub/captured book pins the callback contract independently of the DOM.
+  const recorded = [], notices = [];
+  const stub = {
+    book: { recordSequenceRun: status => { recorded.push(status); return { id:"stub-" + status }; } },
+    desktopNotifications: { notify: message => notices.push(message) },
+  };
+  settleSequenceRun(stub, "complete");
+  assert.deepEqual(recorded, ["complete"]);
+  assert.deepEqual(notices, ["Sequence generation finished."]);
+  for (const status of ["attention", "failed", "cancelled"]) {
+    recorded.length = 0;
+    notices.length = 0;
+    settleSequenceRun(stub, status);
+    assert.deepEqual(recorded, [], status);
+    assert.deepEqual(notices, ["Sequence needs attention. Open Writer for details."], status);
+  }
+  notices.length = 0;
+  settleSequenceRun({ book:null, desktopNotifications:stub.desktopNotifications }, "complete");
+  assert.deepEqual(notices, ["Sequence generation finished."]);
+
+  // A Sequence run never records while the book is in another workspace.
+  await f.workspace.activate("music");
+  await f.flush();
+  assert.equal(book.space, "music");
+  f.sequence.setActive(true);
+  assert.equal(f.sequence.active, true);
+  assert.equal(f.workspace.recordSequenceRun("complete"), null);
+  assert.equal(book.recent.length, 0);
+});
+
+test("the Writer workspace renders History classes, Sequence header placement and the missing-source warning", async t => {
+  const media = [{ id:"missing-asset", type:"image", filename:"missing.png", mode:"Reference", reference:"<Picture 1>", version_key:"v-missing" }];
+  const f = await writerWorkspaceFixture(t, { missing: true, media });
+  const { root, studio, workspace, sequence } = f;
+  const book = f.book;
+  const q = selector => root.querySelector(selector);
+  assert.equal(studio.assets.length, 1);
+  assert.equal(studio.assets[0].status, "missing");
+  assert.equal(q("[data-h3ps-toast]").hidden, false);
+  assert.equal(q("[data-toast-title]").textContent, "Missing source");
+  assert.match(q("[data-toast-message]").textContent, /relink/);
+  assert.equal(root.classList.contains("has-history-tools"), true);
+  assert.equal(root.classList.contains("has-work-tabs"), true);
+  const toggle = q(".h3ps-history-toggle"), save = q(".h3ps-history-save"), copy = q("[data-copy]");
+  const toolbar = q(".h3ps-output-toolbar"), panel = q(".h3ps-output-panel");
+  assert.ok(toggle && save);
+  assert.equal(toggle.parentElement, toolbar);
+  assert.equal(save.parentElement, copy.parentElement);
+  assert.equal(save.nextElementSibling, copy);
+  assert.match(toggle.textContent, /History/);
+  assert.equal(q(".h3ps-history").hidden, true);
+
+  toggle.click();
+  assert.equal(q(".h3ps-history").hidden, false);
+  assert.equal(root.classList.contains("is-history-open"), true);
+  assert.equal(panel.classList.contains("is-browsing"), true);
+  toggle.click();
+  assert.equal(q(".h3ps-history").hidden, true);
+  assert.equal(root.classList.contains("is-history-open"), false);
+  assert.equal(panel.classList.contains("is-browsing"), false);
+
+  // Entering Sequence keeps History tools but moves them into the Sequence
+  // header and hides the book tab strip.
+  f.click('[data-seq-action="sequence"]');
+  await f.flush();
+  assert.equal(sequence.active, true);
+  assert.equal(root.classList.contains("is-sequence"), true);
+  assert.equal(root.classList.contains("has-history-tools"), true);
+  assert.equal(root.classList.contains("has-work-tabs"), false);
+  assert.equal(q(".h3ps-tabline").hidden, true);
+  const sequenceHeader = q(".h3ps-sequence-output>header");
+  assert.ok(sequenceHeader);
+  assert.equal(toggle.parentElement, sequenceHeader);
+  assert.equal(save.parentElement, sequenceHeader);
+
+  // History over Sequence carries both root classes; CSS uses them to swap
+  // the output panel and the Sequence output.
+  toggle.click();
+  assert.equal(root.classList.contains("is-history-open"), true);
+  assert.equal(root.classList.contains("is-sequence"), true);
+  assert.equal(panel.classList.contains("is-browsing"), true);
+  toggle.click();
+
+  // Leaving Sequence restores the normal toolbar placement and the tab strip.
+  f.click('[data-seq-action="single"]');
+  await f.flush();
+  assert.equal(sequence.active, false);
+  assert.equal(root.classList.contains("is-sequence"), false);
+  assert.equal(q(".h3ps-tabline").hidden, false);
+  assert.equal(toggle.parentElement, toolbar);
+  assert.equal(save.nextElementSibling, copy);
+
+  // Music has no History tools, so the workspace drops the class.
+  await workspace.activate("music");
+  await f.flush();
+  assert.equal(book.space, "music");
+  assert.equal(root.classList.contains("has-history-tools"), false);
+  assert.equal(q(".h3ps-tabline").hidden, true);
+});
+
+test("a busy Sequence run blocks workspace switching, disables controls and still records one Recent entry", async t => {
+  const state = newSequence();
+  state.brief = "Busy run brief";
+  let runCall = null;
+  const run = (payload, emit) => new Promise(resolve => { runCall = { payload, emit, resolve }; });
+  const f = await writerWorkspaceFixture(t, { sequenceState: state, run });
+  const { root, studio, workspace, sequence, syncModeAvailability } = f;
+  const book = f.book;
+  const q = selector => root.querySelector(selector);
+  const modeButtons = Array.from(root.querySelectorAll("[data-mode]"));
+  const workspaceButtons = Array.from(root.querySelectorAll("[data-workspace]"));
+  assert.ok(modeButtons.length && workspaceButtons.length);
+  assert.equal(sequence.active, false);
+  assert.ok(modeButtons.every(button => !button.disabled));
+  assert.ok(workspaceButtons.every(button => !button.disabled));
+
+  // Single -> Sequence is refused while a Writer request or queue is busy.
+  studio.requestBusy = true;
+  syncModeAvailability();
+  assert.ok(modeButtons.every(button => button.disabled));
+  assert.ok(workspaceButtons.every(button => button.disabled));
+  f.click('[data-seq-action="sequence"]');
+  assert.equal(sequence.active, false);
+  assert.equal(q("[data-seq-selector]").textContent, "Single");
+  studio.requestBusy = false;
+  syncModeAvailability();
+  assert.ok(modeButtons.every(button => !button.disabled));
+  assert.ok(workspaceButtons.every(button => !button.disabled));
+
+  f.click('[data-seq-action="sequence"]');
+  await f.flush();
+  assert.equal(sequence.active, true);
+  assert.equal(q(".h3ps-tabline").hidden, true);
+
+  // A real Sequence run: busyChanged -> host.busy -> studio.requestBusy.
+  const operation = sequence.controller.start("missing");
+  assert.equal(sequence.controller.busy, true);
+  assert.equal(studio.requestBusy, true);
+  for (let i = 0; i < 20 && !runCall; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.ok(runCall, "Sequence run must start");
+  assert.ok(modeButtons.every(button => button.disabled));
+  assert.ok(workspaceButtons.every(button => button.disabled));
+  assert.equal(q(".h3ps-tabline").hidden, true);
+
+  // Workspace switches go through writer_workspace.ready() and are refused.
+  const space = book.space, activeTab = book.groups.video.active;
+  assert.equal(await workspace.activate("image"), undefined);
+  assert.equal(book.space, space);
+  assert.equal(book.groups.video.active, activeTab);
+  assert.equal(q("[data-toast-title]").textContent, "Please wait");
+
+  // Complete the run while requestBusy is still held: settled records the
+  // Recent entry before busyChanged(false) clears the request state.
+  runCall.emit({ type:"chunk", operation_id:runCall.payload.operation_id,
+    chunk_id:sequence.state.chunks[0].id, prompt:"Busy run finished prompt" });
+  runCall.resolve();
+  await operation;
+  assert.equal(studio.requestBusy, false);
+  assert.equal(sequence.active, true);
+  assert.equal(book.space, "video");
+  assert.equal(book.recent.length, 1);
+  assert.equal(book.recent[0].type, "sequence");
+  assert.equal(book.recent[0].name, "Workspace sequence");
+  assert.equal(book.recent[0].brief, "Busy run brief");
+  assert.equal(book.recent[0].sequence.chunks[0].prompt, "Busy run finished prompt");
+  assert.equal(f.notifications.at(-1), "Sequence generation finished.");
+  assert.ok(modeButtons.every(button => !button.disabled));
+  assert.ok(workspaceButtons.every(button => !button.disabled));
+
+  // The single-queue and request flags feed the same host busy guard.
+  assert.equal(sequenceHostBusy({ requestBusy:true, book:{ queue:{ busy:false } } }), true);
+  assert.equal(sequenceHostBusy({ requestBusy:false, book:{ queue:{ busy:true } } }), true);
+  assert.equal(sequenceHostBusy({ requestBusy:false, book:{ queue:{ busy:false } } }), false);
+  assert.equal(sequenceHostBusy({ requestBusy:false }), false);
+});
+
+test("Actions -> Load text draft imports a Sequence draft with range, directives and remapped anchors", async t => {
+  const source = newSequence();
+  addChunk(source);
+  source.brief = "Draft brief";
+  source.durationRange = { min:3, max:9 };
+  source.defaultDuration = 7;
+  source.chunks[0].duration = 4;
+  source.chunks[0].instruction = "Opening direction";
+  source.chunks[0].prompt = "Opening draft prompt";
+  source.chunks[1].duration = 8;
+  source.chunks[1].instruction = "Second direction";
+  source.chunks[1].prompt = "Second draft prompt";
+  source.chunks[1].directives = [{ type:"start_anchor", target:source.chunks[0].id }, { type:"camera" }, { type:"end_hold" }];
+  const sourceText = JSON.stringify(draftFile("sequence", source, []), null, 2);
+  const sourceIds = source.chunks.map(chunk => chunk.id);
+  const f = await writerWorkspaceFixture(t);
+  const { root, studio, workspace, sequence } = f;
+  const book = f.book;
+  assert.ok(draftWiringStart > 0 && draftWiringEnd > draftWiringStart, "main.js draft import wiring must be extractable");
+  assert.ok(loadDraftStart > 0 && loadDraftEnd > loadDraftStart, "main.js loadTextDraft must be extractable");
+  const loadTextDraft = new Function("studio","clearMedia","setGenerationState","showToast",
+    mainSource.slice(loadDraftStart, loadDraftEnd) + "; return loadTextDraft;")(studio, async () => true, () => {}, f.toast);
+  const draftInput = new Function("root","studio","parseDraft","showToast","loadTextDraft","setClearMenuOpen",
+    mainSource.slice(draftWiringStart, draftWiringEnd) + '; return root.querySelector("[data-draft-file]");'
+  )(root, studio, parseDraft, f.toast, loadTextDraft, () => {});
+  draftInput.files = [new f.win.File([sourceText], "sequence-draft.json", { type:"application/json" })];
+  // A headless browser cannot show the file picker; opening it selects the file.
+  draftInput.click = () => draftInput.dispatchEvent(new f.win.Event("change"));
+  root.querySelector("[data-draft-load]").click();
+  await f.waitFor(() => f.toasts.some(notice => notice.title === "Load text draft?"), "draft confirmation toast");
+  const confirmation = f.toasts.findLast(notice => notice.title === "Load text draft?");
+  assert.equal(confirmation.action?.label, "Load draft");
+  const actionButton = root.querySelector("[data-toast-action]");
+  assert.equal(actionButton.hidden, false);
+  assert.equal(actionButton.textContent, "Load draft");
+  assert.equal(sequence.active, false);
+  assert.equal(book.groups.video.tabs.length, 1);
+
+  actionButton.click();
+  await f.waitFor(() => f.toasts.some(notice => notice.title === "Opened in a new tab"), "draft import toast");
+  await f.flush();
+  assert.equal(sequence.active, true);
+  assert.equal(book.groups.video.tabs.length, 2);
+  const imported = currentWork(book);
+  assert.notEqual(imported.id, book.groups.video.tabs[0].id);
+  assert.equal(book.groups.video.active, imported.id);
+  assert.equal(imported.inSequence, true);
+  const state = sequence.state;
+  assert.equal(state.brief, "Draft brief");
+  assert.deepEqual(state.durationRange, { min:3, max:9 });
+  assert.equal(state.defaultDuration, 7);
+  assert.deepEqual(state.chunks.map(chunk => chunk.duration), [4, 8]);
+  assert.deepEqual(state.chunks.map(chunk => chunk.prompt), ["Opening draft prompt", "Second draft prompt"]);
+  assert.deepEqual(state.chunks.map(chunk => chunk.instruction), ["Opening direction", "Second direction"]);
+  assert.deepEqual(state.chunks[0].directives, []);
+  assert.deepEqual(state.chunks[1].directives.map(directive => directive.type), ["start_anchor", "camera", "end_hold"]);
+  assert.equal(state.chunks[1].directives[0].target, state.chunks[0].id);
+  assert.notEqual(state.chunks[1].directives[0].target, sourceIds[0]);
+  assert.ok(state.chunks.every(chunk => !sourceIds.includes(chunk.id)), "chunk ids must be regenerated");
+  assert.deepEqual(imported.sequence, state);
+  const opened = f.toasts.findLast(notice => notice.title === "Opened in a new tab");
+  assert.match(opened.message, /Media is not included/);
 });
