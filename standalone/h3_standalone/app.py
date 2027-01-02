@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import errno
 import os
 import socket
 import sys
@@ -273,16 +274,53 @@ def _native_path_dialog(kind: str) -> str | None:
         root.destroy()
 
 
+def _has_active_listener(host: str, port: int) -> bool:
+    """Return True when a process is accepting connections on host:port.
+
+    Only a refused connection proves the port is unused: both a free port and
+    a socket in TIME_WAIT refuse. Windows' SO_REUSEADDR can bind over a live
+    listener, so the port probe checks explicitly instead of trusting a
+    successful bind; timeouts and any other outcome count as busy.
+    """
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.settimeout(0.5)
+            result = probe.connect_ex((host, port))
+    except OSError:
+        return True
+    if result == 0:
+        return True
+    # errno.ECONNREFUSED is WSAECONNREFUSED on Windows, which is the value
+    # connect_ex returns there.
+    return result != errno.ECONNREFUSED
+
+
 def _pick_port(preferred: int) -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        try:
-            sock.bind((LOCALHOST, preferred))
-            return sock.getsockname()[1]
-        except OSError:
-            pass
+    if preferred:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if not _has_active_listener(LOCALHOST, preferred):
+                try:
+                    sock.bind((LOCALHOST, preferred))
+                except OSError:
+                    pass
+                else:
+                    # A listener may appear between the check and the bind. On
+                    # Windows SO_REUSEADDR can bind over it, so confirm again
+                    # before treating the port as free.
+                    if not _has_active_listener(LOCALHOST, preferred):
+                        return sock.getsockname()[1]
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind((LOCALHOST, 0))
-        return sock.getsockname()[1]
+        port = sock.getsockname()[1]
+    if preferred:
+        print(
+            f"Warning: preferred port {preferred} on {LOCALHOST} is unavailable; "
+            f"using ephemeral port {port} instead.",
+            file=sys.stderr,
+            flush=True,
+        )
+    return port
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -316,7 +354,12 @@ def main(argv: list[str] | None = None) -> None:
     print("Stop with Ctrl+C.")
     if settings.open_browser:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
-    web.run_app(app, host=LOCALHOST, port=port, print=None)
+    # The probe uses SO_REUSEADDR so connections in TIME_WAIT do not force a
+    # fallback port. Pass the same setting to the real listener: asyncio only
+    # enables it by default on POSIX. The probe socket is closed before the
+    # listener binds, so a port claimed in that small gap fails on POSIX (on
+    # Windows SO_REUSEADDR could share it instead).
+    web.run_app(app, host=LOCALHOST, port=port, print=None, reuse_address=True)
 
 
 if __name__ == "__main__":

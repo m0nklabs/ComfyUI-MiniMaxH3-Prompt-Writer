@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.1 - 2027-01-02
+
+### Standalone
+
+- Fixed the standalone server picking an ephemeral port after a quick restart when connections to the previous process were still in `TIME_WAIT`. The preferred-port probe now enables `SO_REUSEADDR`, reuses the preferred port in that state, and checks for an existing active listener so a genuinely occupied port still falls back to an ephemeral port (including on Windows, where `SO_REUSEADDR` can otherwise bind over a live listener). The real aiohttp listener uses the same reuse setting.
+- When a non-zero preferred port is unavailable and the ephemeral fallback is used, the standalone server now prints a clear warning to stderr instead of silently serving on a different port.
+
 ## 0.8.0 - 2027-01-01
 
 ### Sequence
