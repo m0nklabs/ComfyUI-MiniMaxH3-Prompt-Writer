@@ -273,16 +273,55 @@ def _native_path_dialog(kind: str) -> str | None:
         root.destroy()
 
 
-def _pick_port(preferred: int) -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+def _configure_listener_socket(sock: socket.socket) -> None:
+    """Apply the platform's bind option to the socket that will serve.
+
+    POSIX reuses a preferred port left in TIME_WAIT by a previous process.
+    Windows must not enable SO_REUSEADDR, which permits binding over a live
+    listener; exclusive binding keeps an occupied port unavailable instead.
+    """
+    if os.name == "nt":
+        exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+        if exclusive is not None:
+            sock.setsockopt(socket.SOL_SOCKET, exclusive, 1)
+        return
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+
+
+def _bind_listener_socket(port: int) -> socket.socket:
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        _configure_listener_socket(sock)
+        sock.bind((LOCALHOST, port))
+    except BaseException:
+        sock.close()
+        raise
+    return sock
+
+
+def _pick_listener_socket(preferred: int) -> socket.socket:
+    """Bind the listener socket that aiohttp will serve and return it open.
+
+    The socket is bound once and kept open through startup, so there is no
+    probe-then-rebind window where another process could take the port.
+    POSIX reuses TIME_WAIT ports with SO_REUSEADDR; Windows binds exclusively
+    without SO_REUSEADDR, so TIME_WAIT on Windows falls back as before.
+    """
+    if preferred:
         try:
-            sock.bind((LOCALHOST, preferred))
-            return sock.getsockname()[1]
+            return _bind_listener_socket(preferred)
         except OSError:
             pass
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind((LOCALHOST, 0))
-        return sock.getsockname()[1]
+    sock = _bind_listener_socket(0)
+    if preferred:
+        port = sock.getsockname()[1]
+        print(
+            f"Warning: preferred port {preferred} on {LOCALHOST} is unavailable; "
+            f"using ephemeral port {port} instead.",
+            file=sys.stderr,
+            flush=True,
+        )
+    return sock
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -307,7 +346,8 @@ def main(argv: list[str] | None = None) -> None:
     except FileNotFoundError as error:
         raise SystemExit(f"Configuration error: {error}") from error
 
-    port = _pick_port(settings.port)
+    listener = _pick_listener_socket(settings.port)
+    port = listener.getsockname()[1]
     url = f"http://{LOCALHOST}:{port}/"
     print(f"H3 Prompt Writer Standalone {STANDALONE_VERSION}")
     print(f"Core:     {app[VERSION_KEY]}")
@@ -316,7 +356,13 @@ def main(argv: list[str] | None = None) -> None:
     print("Stop with Ctrl+C.")
     if settings.open_browser:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
-    web.run_app(app, host=LOCALHOST, port=port, print=None)
+    # The served socket is the one picked above and stays bound until aiohttp
+    # takes it over, so there is no probe-then-rebind window where another
+    # process could claim the port.
+    try:
+        web.run_app(app, sock=listener, print=None)
+    finally:
+        listener.close()
 
 
 if __name__ == "__main__":
