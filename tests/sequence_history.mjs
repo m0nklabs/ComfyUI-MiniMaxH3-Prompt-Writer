@@ -661,7 +661,7 @@ async function writerWorkspaceFixture(t, { sequenceState = newSequence(), inSequ
     if (payload.action === "preview") return new Response(new Blob(["preview"]));
     throw Error("Unexpected workspace action: " + payload.action);
   };
-  const toasts = [], notifications = [], errors = [];
+  const toasts = [], notifications = [], errors = [], cancels = [];
   const toastNode = root.querySelector("[data-h3ps-toast]"), toastAction = root.querySelector("[data-toast-action]");
   const toast = (title, message, details = null, action = null, options = {}) => {
     toasts.push({ title, message, details, action, options });
@@ -687,7 +687,7 @@ async function writerWorkspaceFixture(t, { sequenceState = newSequence(), inSequ
     deleteTemplate: id => studio.book?.deleteTemplate?.(id),
     onPersist: () => studio.book?.changed(true),
     isBusy: () => sequenceHostBusy(studio),
-    snapshot: () => ({}), prepare: async () => true, run: run || (async () => {}), cancel: async () => {},
+    snapshot: () => ({}), prepare: async () => true, run: run || (async () => {}), cancel: async id => { cancels.push(id); },
     busy: busy => {
       studio.requestBusy = busy;
       syncModeAvailability();
@@ -727,7 +727,7 @@ async function writerWorkspaceFixture(t, { sequenceState = newSequence(), inSequ
   await workspace.open();
   await flush();
   return {
-    win, root, dom, studio, sequence, workspace, toasts, notifications, errors, syncModeAvailability, flush, waitFor, toast,
+    win, root, dom, studio, sequence, workspace, toasts, notifications, errors, cancels, syncModeAvailability, flush, waitFor, toast,
     get book() { return historyContext?.book; },
     get writes() { return writes; },
     click: selector => root.querySelector(selector).click(),
@@ -924,6 +924,17 @@ test("a busy Sequence run blocks workspace switching, disables controls and stil
   assert.ok(workspaceButtons.every(button => button.disabled));
   assert.equal(q(".h3ps-tabline").hidden, true);
 
+  // Sequence -> Single is refused while the run is busy: the selector cannot
+  // leave Sequence or cancel the in-flight request.
+  q("[data-seq-selector-caret]").click();
+  assert.equal(q(".h3ps-sequence-selector .h3ps-clear-menu").hidden, false);
+  f.click('[data-seq-action="single"]');
+  assert.equal(sequence.active, true);
+  assert.equal(q("[data-seq-selector]").textContent, "Sequence");
+  assert.equal(sequence.controller.busy, true);
+  assert.equal(studio.requestBusy, true);
+  assert.deepEqual(f.cancels, []);
+
   // Workspace switches go through writer_workspace.ready() and are refused.
   const space = book.space, activeTab = book.groups.video.active;
   assert.equal(await workspace.activate("image"), undefined);
@@ -931,8 +942,9 @@ test("a busy Sequence run blocks workspace switching, disables controls and stil
   assert.equal(book.groups.video.active, activeTab);
   assert.equal(q("[data-toast-title]").textContent, "Please wait");
 
-  // Complete the run while requestBusy is still held: settled records the
-  // Recent entry before busyChanged(false) clears the request state.
+  // Complete the run while requestBusy is still held: the refused Single
+  // click kept the run active, and settled records the Recent entry before
+  // busyChanged(false) clears the request state.
   runCall.emit({ type:"chunk", operation_id:runCall.payload.operation_id,
     chunk_id:sequence.state.chunks[0].id, prompt:"Busy run finished prompt" });
   runCall.resolve();

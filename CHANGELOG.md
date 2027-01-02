@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.2 - 2027-01-02
+
+### Sequence
+
+- Fixed the Single/Sequence workspace selector allowing an active Sequence run to be left while busy. Selecting **Single** during a running operation no longer exits Sequence or cancels the in-flight request, so a completed run still records its Recent entry. Both selector directions are now refused while a Sequence run, outline plan, or Writer queue is busy, matching the existing workspace-switch guard.
+
 ## 0.8.1 - 2027-01-02
 
 ### Standalone
